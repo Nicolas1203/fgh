@@ -324,7 +324,53 @@ class VisionTransformer(nn.Module):
     def no_weight_decay(self):
         return {'pos_embed', 'cls_token'}
 
-    def forward(self, x, register_blk=-1, prompt=None, q=None, train=False, task_id=None):
+    def forward_c(self, x, register_blk=-1, prompt=None, q=None, train=False, task_id=None, **kwargs):
+        
+        B = x.shape[0]
+        x = self.patch_embed(x)
+
+        cls_tokens = self.cls_token.expand(B, -1, -1)  # stole cls_tokens impl from Phil Wang, thanks
+        x = torch.cat((cls_tokens, x), dim=1)
+
+        x = x + self.pos_embed[:,:x.size(1),:]
+        x = self.pos_drop(x)
+
+        prompt_loss = torch.zeros((1,), requires_grad=True).to(device=x.device)
+        p_lists_key = []
+        p_lists_value = []
+        for i,blk in enumerate(self.blocks):
+            if prompt is not None:
+                if train:
+                    p_list, loss, x = prompt.forward(q, i, x, train=True)
+                    prompt_loss += loss
+                    if p_list is not None:
+                        p_lists_key.append(p_list[0])
+                        p_lists_value.append(p_list[1])
+                else:
+                    p_list, _, _ = prompt.forward(q, i, x, train=False)
+            else:
+                p_list = None
+
+            x = blk(x, register_blk==i, prompt=p_list)
+
+        x = self.norm(x)
+        
+        if train:
+            return x, prompt_loss, torch.cat(p_lists_key, 1), torch.cat(p_lists_value, 1)
+        else:
+            return x, prompt_loss, 0, 0, 
+
+    def forward(self, x, register_blk=-1, prompt=None, q=None, train=False, task_id=None, q_replay=False):
+        if q_replay:
+            p_lists_key = []
+            p_lists_value = []
+            for i,blk in enumerate(self.blocks):
+                p_list, loss, _ = prompt.forward(q, i, train=False)
+                if p_list is not None:
+                    p_lists_key.append(p_list[0])
+                    p_lists_value.append(p_list[1])
+            return torch.cat(p_lists_key, 1), torch.cat(p_lists_value, 1)
+        
         B = x.shape[0]
         x = self.patch_embed(x)
 
@@ -336,7 +382,6 @@ class VisionTransformer(nn.Module):
 
         prompt_loss = torch.zeros((1,), requires_grad=True).to(device=x.device)
         for i,blk in enumerate(self.blocks):
-
             if prompt is not None:
                 if train:
                     p_list, loss, x = prompt.forward(q, i, x, train=True)

@@ -1,0 +1,477 @@
+import logging
+import numpy as np
+import torch
+from torch import nn
+from tqdm import tqdm
+from torch import optim
+from torch.optim import Optimizer
+import math
+from torch.nn import functional as F
+from torch.utils.data import DataLoader
+from utils_online.inc_net_online import CodaPromptVitNetOnline
+from models.base import BaseLearner
+from buffer.buffer import ProtoBuffer, Reservoir, QueryReservoir
+from utils.toolkit import tensor2numpy
+from hypergrad import SGDHD, AdamHD
+import wandb
+import sys
+
+# tune the model at first session with vpt, and then conduct simple shot.
+num_workers = 8
+
+class Learner(BaseLearner):
+    def __init__(self, args):
+        super().__init__(args)
+    
+        self._network = CodaPromptVitNetOnline(args, True)
+
+        self.batch_size = args["batch_size"]
+        self.init_lr = args["init_lr"]
+        self.weight_decay = args["weight_decay"] if args["weight_decay"] is not None else 0.0005
+        self.min_lr = args["min_lr"] if args["min_lr"] is not None else 1e-8
+        self.dist_coef = args["dist_coef"]
+        self.recab_coef = args["recab_coef"]
+        self.args = args
+        self.optim = None
+        self.scheduler = None
+        self.old_grad = None
+        self.grad_weight = torch.ones(100, dtype=float).to(self._device)
+        if self.args["buffer2"]:
+            self.buffer2 = QueryReservoir(
+                max_size=2000,
+                shape=(768,),
+                device=self._device 
+            )
+        else:
+            self.buffer2 = None
+        self.buffer = ProtoBuffer(
+            max_size=args['nb_classes'],
+            shape=(768,),
+            device=self._device
+        )
+        
+        total_params = sum(p.numel() for p in self._network.parameters())
+        logging.info(f'{total_params:,} total parameters.')
+        total_trainable_params = sum(p.numel() for p in self._network.fc.parameters() if p.requires_grad) + sum(p.numel() for p in self._network.prompt.parameters() if p.requires_grad)
+        logging.info(f'{total_trainable_params:,} fc and prompt training parameters.')
+
+
+    def after_task(self):
+        self._known_classes = self._total_classes
+        # pass
+
+    def incremental_train(self, data_manager):
+        self._cur_task += 1
+
+        # if self._cur_task > 0:
+        #     try:
+        #         if self._network.module.prompt is not None:
+        #             self._network.module.prompt.process_task_count()
+        #     except:
+        #         if self._network.prompt is not None:
+        #             self._network.prompt.process_task_count()
+
+        self._total_classes = self._known_classes + data_manager.get_task_size(self._cur_task)
+        # self._network.update_fc(self._total_classes)
+        logging.info("Learning on {}-{}".format(self._known_classes, self._total_classes))
+
+        train_dataset = data_manager.get_dataset(np.arange(self._known_classes, self._total_classes),source="train", mode="train")
+        self.train_dataset = train_dataset
+        self.data_manager = data_manager
+        self.train_loader = DataLoader(train_dataset, batch_size=self.batch_size, shuffle=True, drop_last=True, num_workers=num_workers)
+        test_dataset = data_manager.get_dataset(np.arange(0, self._total_classes), source="test", mode="test" )
+        self.test_loader = DataLoader(test_dataset, batch_size=self.batch_size, shuffle=False, drop_last=False, num_workers=num_workers)
+
+        if len(self._multiple_gpus) > 1:
+            print('Multiple GPUs')
+            self._network = nn.DataParallel(self._network, self._multiple_gpus)
+        self._train(self.train_loader, self.test_loader)
+        if len(self._multiple_gpus) > 1:
+            self._network = self._network.module
+
+    def _train(self, train_loader, test_loader):
+        self._network.to(self._device)
+
+        if self._cur_task == 0:
+            self.optim = self.get_optimizer()
+            self.scheduler = self.get_scheduler()
+
+        # self.data_weighting()
+        self._init_train(train_loader, test_loader)
+
+    def data_weighting(self):
+        self.dw_k = torch.tensor(np.ones(self._total_classes + 1, dtype=np.float32))
+        self.dw_k = self.dw_k.to(self._device)
+
+    def get_optimizer(self):
+        if len(self._multiple_gpus) > 1:
+            params = list(self._network.module.prompt.parameters()) + list(self._network.module.fc.parameters())
+        else:
+            params = list(self._network.prompt.parameters()) + list(self._network.fc.parameters())
+        if self.args['optimizer'] == 'sgd':
+            optimizer = optim.SGD(params, momentum=0.9, lr=self.init_lr,weight_decay=self.weight_decay)
+        elif self.args['optimizer'] == 'adam':
+            optimizer = optim.Adam(params, lr=self.init_lr, weight_decay=self.weight_decay)
+        elif self.args['optimizer'] == 'adamw':
+            optimizer = optim.AdamW(params, lr=self.init_lr, weight_decay=self.weight_decay)
+        elif self.args['optimizer'] == "adamHD":
+            optimizer = AdamHD(params, lr=self.init_lr, hypergrad_lr=self.args['hypergrad_lr1'])
+            # optimizer = AdamHD(params, lr=self.init_lr, hypergrad_lr=1e-5)
+        elif self.args['optimizer'] == "SGDHD":
+            optimizer = SGDHD(params, momentum=0.9, lr=self.init_lr, hypergrad_lr=self.args['hypergrad_lr1'])
+            # optimizer = AdamHD(params, lr=self.init_lr, hypergrad_lr=1e-5)
+        
+        return optimizer
+
+    def get_scheduler(self):
+        if self.args["scheduler"] == 'cosine':
+            scheduler = CosineSchedule(self.optim, K=self.args["tuned_epoch"])
+        elif self.args["scheduler"] == 'steplr':
+            scheduler = optim.lr_scheduler.MultiStepLR(optimizer=self.optim, milestones=self.args["init_milestones"], gamma=self.args["init_lr_decay"])
+        elif self.args["scheduler"] == 'constant':
+            scheduler = None
+
+        return scheduler
+
+    def random_lr_change(self):
+        new_lr = torch.rand(1).item() * 0.01 + 0.00001  # Randomly select a new learning rate between 0.01 and 0.11
+        for param_group in self.optim.param_groups:
+            param_group['lr'] = new_lr
+                
+    def adamHD_beta_change(self, beta):
+        for param_group in self.optim.param_groups:
+            param_group['hypergrad_lr'] = beta
+
+    def _init_train(self, train_loader, test_loader):
+        prog_bar = tqdm(range(self.args['tuned_epoch']))
+        gradall = np.zeros(100, dtype=float)
+        for _, epoch in enumerate(prog_bar):
+            self._network.train()
+
+            losses = 0.0
+            correct, total = 0, 0
+            for i, (_, inputs, targets) in enumerate(train_loader):
+                inputs, targets = inputs.to(self._device), targets.to(self._device)
+                
+                if self.args['random_lr']:
+                    self.random_lr_change()
+                
+                # self.adamHD_beta_change(1e-5)
+
+                # logits
+                logits, prompt_loss, q, p, v, f = self._network(inputs, train=True)
+                logits = logits[:, :self._total_classes]
+                present = targets.unique().to(self._device)
+
+                logits[:, [i for i in range(self._total_classes) if i not in present]] = float('-inf')  # NEW WAY
+                # logits[:, :self._known_classes] = float('-inf')  # OLD WAY
+                # dw_cls = self.dw_k[-1 * torch.ones(targets.size()).long()]
+                # loss_supervised = (F.cross_entropy(logits, targets.long()) * dw_cls).mean()
+
+                # Retrieving from buffer
+                # mem_q, mem_k, mem_v, mem_y, mem_f, n_up = self.buffer.random_retrieve(n_imgs=self.batch_size)
+                mem_q, mem_k, mem_v, mem_y, mem_f, n_up = self.buffer.random_retrieve(n_imgs=100)
+                # mem_q, mem_k, mem_v, mem_y, mem_f, _ = self.buffer.q_retrieve(n_imgs=self.args['retrieve_size'], queries=q, largest=self.args['largest'])
+                
+                loss_dist = 0
+                loss_recab = torch.tensor([0]).to(self._device)
+                if len(mem_q) > 0:
+                    if self.buffer2 is not None:
+                        if self.args['proto']:
+                            mem_q, mem_k, mem_v, _, _ = self.buffer2.random_retrieve(n_imgs=100)
+                        else:
+                            mem_q, mem_k, mem_v, mem_y, mem_f = self.buffer2.random_retrieve(n_imgs=100)
+                        
+                    new_k, new_v = self._network(x=None, old_q=mem_q)
+                    
+                    # new_k = new_k[-1] / (new_k[-1] ** 2).sum(1, keepdim=True)
+                    # new_v = new_v[-1] / (new_v[-1] ** 2).sum(1, keepdim=True)
+                    
+                    # mem_k = mem_k[-1] / (mem_k[-1] ** 2).sum(1, keepdim=True)
+                    # mem_v = mem_v[-1] / (mem_v[-1] ** 2).sum(1, keepdim=True)
+                    
+                    # loss_dist += (new_k @ mem_k.T).mean()
+                    # loss_dist += (new_v @ mem_v.T).mean()
+                    
+                    # loss_dist += ((mem_v - new_v) ** 2).sum(2).mean()
+                    # loss_dist += ((mem_k - new_k) ** 2).sum(2).mean()
+                    if self.args['dist_type'] == "p1":
+                        loss_dist += ((mem_v[:, [0, 5, 10, 15], :] - new_v[: , [0, 5, 10, 15], :]) ** 2).sum(2).mean()
+                        loss_dist += ((mem_k[:, [0, 5, 10, 15], :] - new_k[: , [0, 5, 10, 15], :]) ** 2).sum(2).mean()
+                    elif self.args['dist_type'] == "p2":
+                        loss_dist += ((mem_v[:, [0, 1, 5, 6, 10, 11, 15, 16], :] - new_v[: , [0, 1, 5, 6, 10, 11, 15, 16], :]) ** 2).sum(2).mean()
+                        loss_dist += ((mem_k[:, [0, 1, 5, 6, 10, 11, 15, 16], :] - new_k[: , [0, 1, 5, 6, 10, 11, 15, 16], :]) ** 2).sum(2).mean()
+                    elif self.args['dist_type'] == "alignement_h1":
+                        A = mem_v[:,:,:self.args['num_heads']*64].reshape(-1, 20, self.args['num_heads'], 64)
+                        B = new_v[:,:,:self.args['num_heads']*64].reshape(-1, 20, self.args['num_heads'], 64)
+                        loss_dist += torch.einsum('blhk,blhk->blh', A, B).mean()
+                    elif self.args['dist_type'] == "h0":
+                        loss_dist += ((mem_v[:, :, :64] - new_v[: , :, :64]) ** 2).sum(2).mean()
+                        loss_dist += ((mem_k[:, :, :64] - new_k[: , :, :64]) ** 2).sum(2).mean()
+                    elif self.args['dist_type'] == "h0.1":
+                        loss_dist += ((mem_v[:, :, :64] - new_v[: , :, :64]) ** 2).sum(2).mean()
+                        loss_dist += ((mem_k[:, :, :64] - new_k[: , :, :64]) ** 2).sum(2).mean()
+                        loss_dist += 0.1 * ((mem_v[:, :, 64:192] - new_v[: , :, 64:192]) ** 2).sum(2).mean()
+                        loss_dist += 0.1 * ((mem_k[:, :, 64:192] - new_k[: , :, 64:192]) ** 2).sum(2).mean()
+                    elif self.args['dist_type'] == "h1":
+                        loss_dist += ((mem_v[:, :, :192] - new_v[: , :, :192]) ** 2).sum(2).mean()
+                        loss_dist += ((mem_k[:, :, :192] - new_k[: , :, :192]) ** 2).sum(2).mean()
+                    elif self.args['dist_type'] == "h2":
+                        loss_dist += ((mem_v[:, :, :384] - new_v[: , :, :384]) ** 2).sum(2).mean()
+                        loss_dist += ((mem_k[:, :, :384] - new_k[: , :, :384]) ** 2).sum(2).mean()
+                    elif self.args['dist_type'] == "h1p1":
+                        loss_dist += ((mem_v[:, [0, 5, 10, 15], :192] - new_v[: , [0, 5, 10, 15], :192]) ** 2).sum(2).mean()
+                        loss_dist += ((mem_k[:, [0, 5, 10, 15], :192] - new_k[: , [0, 5, 10, 15], :192]) ** 2).sum(2).mean()
+                    elif self.args['dist_type'] == "h2p2":
+                        loss_dist += ((mem_v[:, [0, 1, 5, 6, 10, 11, 15, 16], :384] - new_v[: , [0, 1, 5, 6, 10, 11, 15, 16], :384]) ** 2).sum(2).mean()
+                        loss_dist += ((mem_k[:, [0, 1, 5, 6, 10, 11, 15, 16], :384] - new_k[: , [0, 1, 5, 6, 10, 11, 15, 16], :384]) ** 2).sum(2).mean()
+                    elif self.args['dist_type'] == "all":
+                        loss_dist += ((mem_v - new_v ) ** 2).sum(2).mean()
+                        loss_dist += ((mem_k - new_k ) ** 2).sum(2).mean()
+                    
+                    # prototype mixup
+                    # # Generate lambda value
+                    # lam = torch.distributions.Beta(1.0, 1.0).sample()
+
+                    # # Mixup input tensor
+                    # mixed_x = lam * mem_f + (1 - lam) * f[torch.randperm(mem_f.size(0))]
+
+                    # # Mixup target tensor
+                    # mixed_y = lam * mem_y + (1 - lam) * mem_y[torch.randperm(mem_y.size(0))]
+                    
+                    # mem_y = mixed_y
+                    # mem_f = mixed_x
+                    
+                    # fc recalibration
+                    logits_ori = self._network.fc(mem_f)
+                    logits_ori[:, [i for i in range(100) if i not in mem_y.unique().long()]] = float('-inf')
+                    
+                    # mem_y = mixed_y
+                    # mem_f = mixed_x
+                    
+                    logits_ori = logits_ori[:, :self._total_classes]
+                    loss_recab = F.cross_entropy(logits_ori, mem_y.long()).mean()
+                
+                loss_supervised = \
+                    (F.cross_entropy(logits, targets.long())).mean() + self.dist_coef * loss_dist + self.recab_coef * loss_recab
+
+                # ce loss
+                loss = loss_supervised + prompt_loss.sum()
+                
+                # LR monitoring
+                lr = self.optim.param_groups[0]['lr']
+                wandb.log({'lr': lr})
+                
+                self.optim.zero_grad()
+                loss.backward()
+                
+                # Gradient reweighting
+                if self.args['gradient_rw'] == "vanilla":
+                    # gradient reweighting
+                    grad_norm = []
+                    # accumulated gradients
+                    grad_norm.extend(torch.norm(self._network.fc.weight.grad, dim=1).data.cpu().numpy())
+
+                    gradall += np.array(grad_norm)
+                    # class-balance ratio
+                    grad_weight = np.zeros(gradall.shape, dtype=float)
+                    mask = gradall != 0
+                    grad_weight[mask] = np.min(gradall[mask]) / np.array(gradall[mask])
+                    
+                    for i in range(self._total_classes):
+                        self._network.fc.weight.grad[i, :] = grad_weight[i] * self._network.fc.weight.grad[i, :]
+                        self._network.fc.bias.grad[i] = grad_weight[i] * self._network.fc.bias.grad[i]
+                        
+                if self.args['gradient_rw'] == "learned":
+                    # gradient reweighting
+                    grad_norm = []
+                    # accumulated gradients
+                    # grad_norm.extend(torch.norm(self._network.fc.weight.grad, dim=1).data.cpu().numpy())
+                    curr_grad = self._network.fc.weight.grad
+                    
+                    if self.old_grad is not None:
+                        # class-balance ratio
+                        # mask = gradall != 0
+                        self.grad_weight = self.grad_weight + self.args['hypergrad_lr2'] * (curr_grad @ self.old_grad.T).diag()
+                        
+                        wandb.log({
+                            "grad_w0-10": self.grad_weight[0:10].mean().item(),
+                            "grad_w10-20": self.grad_weight[10:20].mean().item(),
+                            "grad_w20-30": self.grad_weight[20:30].mean().item(),
+                            "grad_w30-40": self.grad_weight[30:40].mean().item(),
+                            "grad_w40-50": self.grad_weight[40:50].mean().item(),
+                            "grad_w50-60": self.grad_weight[50:60].mean().item(),
+                            "grad_w60-70": self.grad_weight[60:70].mean().item(),
+                            "grad_w70-80": self.grad_weight[70:80].mean().item(),
+                            "grad_w80-90": self.grad_weight[80:90].mean().item(),
+                            "grad_w90-100": self.grad_weight[90:100].mean().item()
+                        })
+                        
+                        for i in range(self._total_classes):
+                            self._network.fc.weight.grad[i, :] = self.grad_weight[i] * self._network.fc.weight.grad[i, :]
+                            self._network.fc.bias.grad[i] = self.grad_weight[i] * self._network.fc.bias.grad[i]
+                    self.old_grad = curr_grad
+                
+                if self.args['gradient_rw'] == "learned2":
+                    # gradient reweighting
+                    grad_norm = []
+                    # accumulated gradients
+                    # grad_norm.extend(torch.norm(self._network.fc.weight.grad, dim=1).data.cpu().numpy())
+                    curr_grad = self._network.fc.weight.grad
+                    
+                    if self.old_grad is not None:
+                        # class-balance ratio
+                        # mask = gradall != 0
+                        self.grad_weight = self.grad_weight + self.args['hypergrad_lr2'] * (curr_grad @ self.old_grad.T).diag()
+                        
+                        wandb.log({
+                            "grad_w0-10": self.grad_weight[0:10].mean().item(),
+                            "grad_w10-20": self.grad_weight[10:20].mean().item(),
+                            "grad_w20-30": self.grad_weight[20:30].mean().item(),
+                            "grad_w30-40": self.grad_weight[30:40].mean().item(),
+                            "grad_w40-50": self.grad_weight[40:50].mean().item(),
+                            "grad_w50-60": self.grad_weight[50:60].mean().item(),
+                            "grad_w60-70": self.grad_weight[60:70].mean().item(),
+                            "grad_w70-80": self.grad_weight[70:80].mean().item(),
+                            "grad_w80-90": self.grad_weight[80:90].mean().item(),
+                            "grad_w90-100": self.grad_weight[90:100].mean().item()
+                        })
+                        
+                        for i in range(self._total_classes):
+                            self._network.fc.weight.grad[i, :] = self.grad_weight[i] * self._network.fc.weight.grad[i, :]
+                            self._network.fc.bias.grad[i] = self.grad_weight[i] * self._network.fc.bias.grad[i]
+                    self.old_grad = curr_grad
+                
+                self.optim.step()
+                losses += loss.item()
+                
+                if str(loss.item()) == 'nan':
+                    sys.exit(0)
+                
+                wandb.log({
+                    'loss': loss.item(),
+                    'loss_supervised': loss_supervised.item(),
+                    'loss_recab': loss_recab.item()
+                    })
+                
+                # buffer update
+                self.buffer.update(q.detach(), p.detach(), v.detach(), targets.detach(), f.detach(), query_update=False)
+                if self.buffer2 is not None:
+                    self.buffer2.update(q.detach(), p.detach(), v.detach(), targets.detach(), f.detach(), query_update=False)
+                
+                _, preds = torch.max(logits, dim=1)
+                correct += preds.eq(targets.expand_as(preds)).cpu().sum()
+                total += len(targets)
+
+            if self.scheduler:
+                self.scheduler.step()
+            
+            train_acc = np.around(tensor2numpy(correct) * 100 / total, decimals=2)
+
+            if (epoch + 1) % 5 == 0:
+                test_acc = self._compute_accuracy(self._network, test_loader)
+                info = "Task {}, Epoch {}/{} => Loss {:.3f}, Train_accy {:.2f}, Test_accy {:.2f}".format(
+                    self._cur_task,
+                    epoch + 1,
+                    self.args['tuned_epoch'],
+                    losses / len(train_loader),
+                    train_acc,
+                    test_acc,
+                )
+            else:
+                info = "Task {}, Epoch {}/{} => Loss {:.3f}, Train_accy {:.2f}".format(
+                    self._cur_task,
+                    epoch + 1,
+                    self.args['tuned_epoch'],
+                    losses / len(train_loader),
+                    train_acc,
+                )
+            prog_bar.set_description(info)
+
+        logging.info(info)
+
+    def _eval_cnn(self, loader):
+        self._network.eval()
+        y_pred, y_true = [], []
+        for _, (_, inputs, targets) in enumerate(loader):
+            inputs = inputs.to(self._device)
+            with torch.no_grad():
+                outputs = self._network(inputs)[:, :self._total_classes]
+            predicts = torch.topk(
+                outputs, k=self.topk, dim=1, largest=True, sorted=True
+            )[
+                1
+            ]  # [bs, topk]
+            y_pred.append(predicts.cpu().numpy())
+            y_true.append(targets.cpu().numpy())
+
+        return np.concatenate(y_pred), np.concatenate(y_true)  # [N, topk]
+
+    def _compute_accuracy(self, model, loader):
+        model.eval()
+        correct, total = 0, 0
+        for i, (_, inputs, targets) in enumerate(loader):
+            inputs = inputs.to(self._device)
+            with torch.no_grad():
+                outputs = model(inputs)[:, :self._total_classes]
+            predicts = torch.max(outputs, dim=1)[1]
+            correct += (predicts.cpu() == targets).sum()
+            total += len(targets)
+
+        return np.around(tensor2numpy(correct) * 100 / total, decimals=2)
+
+
+class _LRScheduler(object):
+    def __init__(self, optimizer, last_epoch=-1):
+        if not isinstance(optimizer, Optimizer):
+            raise TypeError('{} is not an Optimizer'.format(
+                type(optimizer).__name__))
+        self.optimizer = optimizer
+        if last_epoch == -1:
+            for group in optimizer.param_groups:
+                group.setdefault('initial_lr', group['lr'])
+        else:
+            for i, group in enumerate(optimizer.param_groups):
+                if 'initial_lr' not in group:
+                    raise KeyError("param 'initial_lr' is not specified "
+                                   "in param_groups[{}] when resuming an optimizer".format(i))
+        self.base_lrs = list(map(lambda group: group['initial_lr'], optimizer.param_groups))
+        self.step(last_epoch + 1)
+        self.last_epoch = last_epoch
+
+    def state_dict(self):
+        """Returns the state of the scheduler as a :class:`dict`.
+        It contains an entry for every variable in self.__dict__ which
+        is not the optimizer.
+        """
+        return {key: value for key, value in self.__dict__.items() if key != 'optimizer'}
+
+    def load_state_dict(self, state_dict):
+        """Loads the schedulers state.
+        Arguments:
+            state_dict (dict): scheduler state. Should be an object returned
+                from a call to :meth:`state_dict`.
+        """
+        self.__dict__.update(state_dict)
+
+    def get_lr(self):
+        raise NotImplementedError
+
+    def step(self, epoch=None):
+        if epoch is None:
+            epoch = self.last_epoch + 1
+        self.last_epoch = epoch
+        for param_group, lr in zip(self.optimizer.param_groups, self.get_lr()):
+            param_group['lr'] = lr
+
+class CosineSchedule(_LRScheduler):
+
+    def __init__(self, optimizer, K):
+        self.K = K
+        super().__init__(optimizer, -1)
+
+    def cosine(self, base_lr):
+        return base_lr * math.cos((99 * math.pi * (max(self.last_epoch, 1))) / (200 * (max(self.K-1, 1))))
+
+    def get_lr(self):
+        return [self.cosine(base_lr) for base_lr in self.base_lrs]

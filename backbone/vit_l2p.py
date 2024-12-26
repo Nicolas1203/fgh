@@ -510,10 +510,19 @@ class VisionTransformer(nn.Module):
         
         return res
 
-    def forward(self, x, task_id=-1, cls_features=None, train=False):
-        res = self.forward_features(x, task_id=task_id, cls_features=cls_features, train=train)
-        res = self.forward_head(res)
-        return res
+    def forward_head2(self, x):
+        x = self.fc_norm(x)
+        x = self.head(x)
+        return x
+    
+    def forward(self, x, task_id=-1, cls_features=None, train=False, **kwargs):
+        return_features = kwargs.get('return_features', False)
+        feat = self.forward_features(x, task_id=task_id, cls_features=cls_features, train=train)
+        res = self.forward_head(feat)
+        if return_features:
+            return res, feat
+        else:
+            return res
 
 
 def init_weights_vit_timm(module: nn.Module, name: str = ''):

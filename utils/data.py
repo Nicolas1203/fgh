@@ -68,6 +68,7 @@ class iCIFAR100(iData):
 def build_transform_coda_prompt(is_train, args):
     if is_train:        
         transform = [
+            # transforms.Resize(224),
             transforms.RandomResizedCrop(224),
             transforms.RandomHorizontalFlip(),
             transforms.ToTensor(),
@@ -124,7 +125,7 @@ class iCIFAR224(iData):
         self.args = args
         self.use_path = False
 
-        if args["model_name"] == "coda_prompt":
+        if "coda_prompt" in args["model_name"]:
             self.train_trsf = build_transform_coda_prompt(True, args)
             self.test_trsf = build_transform_coda_prompt(False, args)
         else:

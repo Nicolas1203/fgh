@@ -7,6 +7,7 @@ from utils.data_manager import DataManager
 from utils.toolkit import count_parameters
 import os
 import numpy as np
+import wandb
 
 
 def train(args):
@@ -73,7 +74,7 @@ def _train(args):
         model.incremental_train(data_manager)
         cnn_accy, nme_accy = model.eval_task()
         model.after_task()
-
+        
         if nme_accy is not None:
             logging.info("CNN: {}".format(cnn_accy["grouped"]))
             logging.info("NME: {}".format(nme_accy["grouped"]))
@@ -105,7 +106,10 @@ def _train(args):
         else:
             logging.info("No NME accuracy.")
             logging.info("CNN: {}".format(cnn_accy["grouped"]))
-
+            
+            cnn_accy["grouped"]["task"] = task
+            wandb.log(cnn_accy["grouped"])
+            
             cnn_keys = [key for key in cnn_accy["grouped"].keys() if '-' in key]
             cnn_values = [cnn_accy["grouped"][key] for key in cnn_keys]
             cnn_matrix.append(cnn_values)
@@ -115,9 +119,13 @@ def _train(args):
 
             logging.info("CNN top1 curve: {}".format(cnn_curve["top1"]))
             logging.info("CNN top5 curve: {}\n".format(cnn_curve["top5"]))
-
+            
+            wandb.log({"top1": cnn_curve["top1"][-1], "task": task})
+            wandb.log({"top5": cnn_curve["top5"][-1], "task": task})
+            
             print('Average Accuracy (CNN):', sum(cnn_curve["top1"])/len(cnn_curve["top1"]))
             logging.info("Average Accuracy (CNN): {} \n".format(sum(cnn_curve["top1"])/len(cnn_curve["top1"])))
+            wandb.log({"Average Accuracy (CNN)": sum(cnn_curve["top1"])/len(cnn_curve["top1"]), "task": task})
 
     if 'print_forget' in args.keys() and args['print_forget'] is True:
         if len(cnn_matrix) > 0:

@@ -1021,7 +1021,6 @@ class SLCANet(BaseNet):
         self.old_fc = None
         self.fc_with_ln = fc_with_ln
 
-
     def extract_layerwise_vector(self, x, pool=True):
         with torch.no_grad():
             features = self.backbone(x, layer_feat=True)['features']
@@ -1031,7 +1030,6 @@ class SLCANet(BaseNet):
             else:
                 features[f_i] = features[f_i][:, 0].cpu().numpy() 
         return features
-
 
     def update_fc(self, nb_classes, freeze_old=True):
         if self.fc is None:

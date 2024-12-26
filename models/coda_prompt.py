@@ -125,6 +125,21 @@ class Learner(BaseLearner):
 
                 optimizer.zero_grad()
                 loss.backward()
+                
+                if self.gradient_rw:
+                    # gradient reweighting
+                    grad_norm = []
+                    # accumulated gradients
+                    grad_norm.extend(torch.norm(self._network.fc.weight.grad, dim=1).data.cpu().numpy())
+
+                    gradall += np.array(grad_norm)
+                    # class-balance ratio
+                    grad_weight = np.min(gradall) / np.array(gradall)
+
+                    for i in range(self._total_classes):
+                        self._network.fc.weight.grad[i, :] = grad_weight[i] * self._network.fc.weight.grad[i, :]
+                        self._network.fc.bias.grad[i] = grad_weight[i] * self._network.fc.bias.grad[i]
+                
                 optimizer.step()
                 losses += loss.item()
 
@@ -240,7 +255,7 @@ class CosineSchedule(_LRScheduler):
         super().__init__(optimizer, -1)
 
     def cosine(self, base_lr):
-        return base_lr * math.cos((99 * math.pi * (self.last_epoch)) / (200 * (self.K-1)))
+        return base_lr * math.cos((99 * math.pi * (max(self.last_epoch, 1))) / (200 * (max(self.K-1, 1))))
 
     def get_lr(self):
         return [self.cosine(base_lr) for base_lr in self.base_lrs]

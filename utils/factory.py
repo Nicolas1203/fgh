@@ -12,12 +12,20 @@ def get_model(model_name, args):
         from models.aper_adapter import Learner
     elif name == "l2p":
         from models.l2p import Learner
+    elif name == "l2p_online":
+        from models_online.l2p_online import Learner
     elif name == "dualprompt":
         from models.dualprompt import Learner
+    elif name == "dualprompt_online":
+        from models_online.dualprompt_online import Learner
     elif name == "coda_prompt":
         from models.coda_prompt import Learner
+    elif name == "coda_prompt_online":
+        from models_online.coda_prompt_online import Learner
     elif name == "finetune":
         from models.finetune import Learner
+    elif name == "finetune_online":
+        from models_online.finetune_online import Learner
     elif name == "icarl":
         from models.icarl import Learner
     elif name == "der":

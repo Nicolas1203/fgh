@@ -642,6 +642,11 @@ class VisionTransformer(nn.Module):
         res['logits'] = self.head(x)
         
         return res
+    
+    def forward_head2(self, x):
+        x = self.fc_norm(x)
+        x = self.head(x)
+        return x
 
     def forward(self, x, task_id=-1, cls_features=None, train=False):
         res = self.forward_features(x, task_id=task_id, cls_features=cls_features, train=train)
