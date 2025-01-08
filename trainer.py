@@ -50,23 +50,39 @@ def _train(args):
     _set_device(args)
     print_args(args)
 
-    data_manager = DataManager(
-        args["dataset"],
-        args["shuffle"],
-        args["seed"],
-        args["init_cls"],
-        args["increment"],
-        args,
-    )
-    
+    if args['blurry']:    
+        data_manager = DataManager(
+            args["dataset"],
+            args["shuffle"],
+            args["seed"],
+            100,
+            args["increment"],
+            args,
+        )
+    else:
+        data_manager = DataManager(
+            args["dataset"],
+            args["shuffle"],
+            args["seed"],
+            args["init_cls"],
+            args["increment"],
+            args,
+        )
     args["nb_classes"] = data_manager.nb_classes # update args
     args["nb_tasks"] = data_manager.nb_tasks
     model = factory.get_model(args["model_name"], args)
 
     cnn_curve, nme_curve = {"top1": [], "top5": []}, {"top1": [], "top5": []}
     cnn_matrix, nme_matrix = [], []
-
-    for task in range(data_manager.nb_tasks):
+    n_tasks = DataManager(
+            args["dataset"],
+            args["shuffle"],
+            args["seed"],
+            args["init_cls"],
+            args["increment"],
+            args,
+        ).nb_tasks
+    for task in range(n_tasks):
         logging.info("All params: {}".format(count_parameters(model._network)))
         logging.info(
             "Trainable params: {}".format(count_parameters(model._network, True))

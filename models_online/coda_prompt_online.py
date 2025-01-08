@@ -13,6 +13,7 @@ from models.base import BaseLearner
 from buffer.buffer import ProtoBuffer, Reservoir, QueryReservoir
 from utils.toolkit import tensor2numpy
 from hypergrad import SGDHD, AdamHD
+from utils_online.si_blurry import IndexedDataset, OnlineSampler, OnlineTestSampler
 import wandb
 import sys
 
@@ -34,7 +35,13 @@ class Learner(BaseLearner):
         self.args = args
         self.optim = None
         self.scheduler = None
+        # HD stuff
         self.old_grad = None
+        self.m = 0
+        self.v = 0
+        self.beta1 = 0.9
+        self.beta2 = 0.999
+        self.step = 0
         self.grad_weight = torch.ones(100, dtype=float).to(self._device)
         if self.args["buffer2"]:
             self.buffer2 = QueryReservoir(
@@ -70,17 +77,34 @@ class Learner(BaseLearner):
         #     except:
         #         if self._network.prompt is not None:
         #             self._network.prompt.process_task_count()
+        if self.args['blurry']:
+            self._total_classes = 100
+            train_dataset = data_manager.get_dataset(np.arange(0, self._total_classes),source="train", mode="train")
+            test_dataset = data_manager.get_dataset(np.arange(0, self._total_classes), source="test", mode="test" )
+        else:
+            self._total_classes = self._known_classes + data_manager.get_task_size(self._cur_task)
+            # self._network.update_fc(self._total_classes)
+            logging.info("Learning on {}-{}".format(self._known_classes, self._total_classes))
 
-        self._total_classes = self._known_classes + data_manager.get_task_size(self._cur_task)
-        # self._network.update_fc(self._total_classes)
-        logging.info("Learning on {}-{}".format(self._known_classes, self._total_classes))
-
-        train_dataset = data_manager.get_dataset(np.arange(self._known_classes, self._total_classes),source="train", mode="train")
+            train_dataset = data_manager.get_dataset(np.arange(self._known_classes, self._total_classes),source="train", mode="train")
+            test_dataset = data_manager.get_dataset(np.arange(0, self._total_classes), source="test", mode="test" )
+        self.test_dataset = test_dataset
         self.train_dataset = train_dataset
+        if self.args['blurry']:
+            test_dataset = data_manager.get_dataset(np.arange(0, self._total_classes), source="test", mode="test" )
+            
+            self.train_dataset = IndexedDataset(self.train_dataset)
+            self.train_sampler = OnlineSampler(self.train_dataset, 10, 10, 50, self.args['seed'], False, 1)
+            self.train_loader = DataLoader(self.train_dataset, batch_size=self.batch_size, sampler=self.train_sampler, num_workers=num_workers, pin_memory=True)
+            
+            self.test_loader = DataLoader(self.test_dataset, batch_size=self.batch_size, shuffle=False, num_workers=num_workers, pin_memory=True)
+            self.train_sampler.set_task(self._cur_task)
+        else:
+            self.train_loader = DataLoader(train_dataset, batch_size=self.batch_size, shuffle=True, drop_last=True, num_workers=num_workers)
+            test_dataset = data_manager.get_dataset(np.arange(0, self._total_classes), source="test", mode="test" )
+            self.test_loader = DataLoader(test_dataset, batch_size=self.batch_size, shuffle=False, drop_last=False, num_workers=num_workers)
+            
         self.data_manager = data_manager
-        self.train_loader = DataLoader(train_dataset, batch_size=self.batch_size, shuffle=True, drop_last=True, num_workers=num_workers)
-        test_dataset = data_manager.get_dataset(np.arange(0, self._total_classes), source="test", mode="test" )
-        self.test_loader = DataLoader(test_dataset, batch_size=self.batch_size, shuffle=False, drop_last=False, num_workers=num_workers)
 
         if len(self._multiple_gpus) > 1:
             print('Multiple GPUs')
@@ -184,17 +208,6 @@ class Learner(BaseLearner):
                         
                     new_k, new_v = self._network(x=None, old_q=mem_q)
                     
-                    # new_k = new_k[-1] / (new_k[-1] ** 2).sum(1, keepdim=True)
-                    # new_v = new_v[-1] / (new_v[-1] ** 2).sum(1, keepdim=True)
-                    
-                    # mem_k = mem_k[-1] / (mem_k[-1] ** 2).sum(1, keepdim=True)
-                    # mem_v = mem_v[-1] / (mem_v[-1] ** 2).sum(1, keepdim=True)
-                    
-                    # loss_dist += (new_k @ mem_k.T).mean()
-                    # loss_dist += (new_v @ mem_v.T).mean()
-                    
-                    # loss_dist += ((mem_v - new_v) ** 2).sum(2).mean()
-                    # loss_dist += ((mem_k - new_k) ** 2).sum(2).mean()
                     if self.args['dist_type'] == "p1":
                         loss_dist += ((mem_v[:, [0, 5, 10, 15], :] - new_v[: , [0, 5, 10, 15], :]) ** 2).sum(2).mean()
                         loss_dist += ((mem_k[:, [0, 5, 10, 15], :] - new_k[: , [0, 5, 10, 15], :]) ** 2).sum(2).mean()
@@ -260,7 +273,7 @@ class Learner(BaseLearner):
                 
                 # LR monitoring
                 lr = self.optim.param_groups[0]['lr']
-                wandb.log({'lr': lr})
+                wandb.log({'lr': lr, 'step': self.step})
                 
                 self.optim.zero_grad()
                 loss.backward()
@@ -284,9 +297,6 @@ class Learner(BaseLearner):
                         
                 if self.args['gradient_rw'] == "learned":
                     # gradient reweighting
-                    grad_norm = []
-                    # accumulated gradients
-                    # grad_norm.extend(torch.norm(self._network.fc.weight.grad, dim=1).data.cpu().numpy())
                     curr_grad = self._network.fc.weight.grad
                     
                     if self.old_grad is not None:
@@ -304,7 +314,8 @@ class Learner(BaseLearner):
                             "grad_w60-70": self.grad_weight[60:70].mean().item(),
                             "grad_w70-80": self.grad_weight[70:80].mean().item(),
                             "grad_w80-90": self.grad_weight[80:90].mean().item(),
-                            "grad_w90-100": self.grad_weight[90:100].mean().item()
+                            "grad_w90-100": self.grad_weight[90:100].mean().item(),
+                            "step": self.step
                         })
                         
                         for i in range(self._total_classes):
@@ -314,14 +325,15 @@ class Learner(BaseLearner):
                 
                 if self.args['gradient_rw'] == "learned2":
                     # gradient reweighting
-                    grad_norm = []
-                    # accumulated gradients
-                    # grad_norm.extend(torch.norm(self._network.fc.weight.grad, dim=1).data.cpu().numpy())
                     curr_grad = self._network.fc.weight.grad
                     
                     if self.old_grad is not None:
-                        # class-balance ratio
-                        # mask = gradall != 0
+                        self.m = self.beta1 * self.m + (1 - self.beta1) * curr_grad
+                        self.v = self.beta2 * self.v + (1 - self.beta2) * (curr_grad ** 2)
+                        m_hat = self.m / (1 - self.beta1 ** self.step)
+                        v_hat = self.v / (1 - self.beta2 ** self.step)
+                        curr_grad = m_hat / (torch.sqrt(v_hat) + 1e-8)
+                        
                         self.grad_weight = self.grad_weight + self.args['hypergrad_lr2'] * (curr_grad @ self.old_grad.T).diag()
                         
                         wandb.log({
@@ -334,7 +346,107 @@ class Learner(BaseLearner):
                             "grad_w60-70": self.grad_weight[60:70].mean().item(),
                             "grad_w70-80": self.grad_weight[70:80].mean().item(),
                             "grad_w80-90": self.grad_weight[80:90].mean().item(),
-                            "grad_w90-100": self.grad_weight[90:100].mean().item()
+                            "grad_w90-100": self.grad_weight[90:100].mean().item(),
+                            "step": self.step
+                        })
+                        
+                        for i in range(self._total_classes):
+                            self._network.fc.weight.grad[i, :] = self.grad_weight[i] * self._network.fc.weight.grad[i, :]
+                            self._network.fc.bias.grad[i] = self.grad_weight[i] * self._network.fc.bias.grad[i]
+                    self.old_grad = curr_grad
+                
+                if self.args['gradient_rw'] == "learned3":
+                    # gradient reweighting
+                    curr_grad = self._network.fc.weight.grad
+                    
+                    if self.old_grad is not None:
+                        self.m = self.beta1 * self.m + (1 - self.beta1) * curr_grad
+                        self.v = self.beta2 * self.v + (1 - self.beta2) * (curr_grad ** 2)
+                        m_hat = self.m / (1 - self.beta1 ** self.step)
+                        v_hat = self.v / (1 - self.beta2 ** self.step)
+                        curr_grad = m_hat / (torch.sqrt(v_hat) + 1e-8)
+                        
+                        self.grad_weight = self.grad_weight - self.args['hypergrad_lr2'] * (curr_grad @ self.old_grad.T).diag()
+                        
+                        wandb.log({
+                            "grad_w0-10": self.grad_weight[0:10].mean().item(),
+                            "grad_w10-20": self.grad_weight[10:20].mean().item(),
+                            "grad_w20-30": self.grad_weight[20:30].mean().item(),
+                            "grad_w30-40": self.grad_weight[30:40].mean().item(),
+                            "grad_w40-50": self.grad_weight[40:50].mean().item(),
+                            "grad_w50-60": self.grad_weight[50:60].mean().item(),
+                            "grad_w60-70": self.grad_weight[60:70].mean().item(),
+                            "grad_w70-80": self.grad_weight[70:80].mean().item(),
+                            "grad_w80-90": self.grad_weight[80:90].mean().item(),
+                            "grad_w90-100": self.grad_weight[90:100].mean().item(),
+                            "step": self.step
+                        })
+                        
+                        for i in range(self._total_classes):
+                            self._network.fc.weight.grad[i, :] = self.grad_weight[i] * self._network.fc.weight.grad[i, :]
+                            self._network.fc.bias.grad[i] = self.grad_weight[i] * self._network.fc.bias.grad[i]
+                    self.old_grad = curr_grad
+                
+                if self.args['gradient_rw'] == "manual":
+                    # gradient reweighting
+                    curr_grad = self._network.fc.weight.grad
+                    
+                    if self.old_grad is not None:
+                        self.m = self.beta1 * self.m + (1 - self.beta1) * curr_grad
+                        self.v = self.beta2 * self.v + (1 - self.beta2) * (curr_grad ** 2)
+                        m_hat = self.m / (1 - self.beta1 ** self.step)
+                        v_hat = self.v / (1 - self.beta2 ** self.step)
+                        curr_grad = m_hat / (torch.sqrt(v_hat) + 1e-8)
+                        
+                        self.grad_weight = self.grad_weight + self.args['hypergrad_lr2'] * (curr_grad @ self.old_grad.T).diag()
+                        for i in range(self._cur_task * 10):
+                            self.grad_weight[i] = (self.grad_weight[i] / self.args['decay_coef'])
+                        
+                        wandb.log({
+                            "grad_w0-10": self.grad_weight[0:10].mean().item(),
+                            "grad_w10-20": self.grad_weight[10:20].mean().item(),
+                            "grad_w20-30": self.grad_weight[20:30].mean().item(),
+                            "grad_w30-40": self.grad_weight[30:40].mean().item(),
+                            "grad_w40-50": self.grad_weight[40:50].mean().item(),
+                            "grad_w50-60": self.grad_weight[50:60].mean().item(),
+                            "grad_w60-70": self.grad_weight[60:70].mean().item(),
+                            "grad_w70-80": self.grad_weight[70:80].mean().item(),
+                            "grad_w80-90": self.grad_weight[80:90].mean().item(),
+                            "grad_w90-100": self.grad_weight[90:100].mean().item(),
+                            "step": self.step
+                        })
+                        
+                        for i in range(self._total_classes):
+                            self._network.fc.weight.grad[i, :] = self.grad_weight[i] * self._network.fc.weight.grad[i, :]
+                            self._network.fc.bias.grad[i] = self.grad_weight[i] * self._network.fc.bias.grad[i]
+                    self.old_grad = curr_grad
+                    
+                if self.args['gradient_rw'] == "learned_normalized":
+                    # gradient reweighting
+                    curr_grad = self._network.fc.weight.grad
+                    
+                    if self.old_grad is not None:
+                        self.m = self.beta1 * self.m + (1 - self.beta1) * curr_grad
+                        self.v = self.beta2 * self.v + (1 - self.beta2) * (curr_grad ** 2)
+                        m_hat = self.m / (1 - self.beta1 ** self.step)
+                        v_hat = self.v / (1 - self.beta2 ** self.step)
+                        curr_grad = m_hat / (torch.sqrt(v_hat) + 1e-8)
+                        
+                        self.grad_weight = self.grad_weight + self.args['hypergrad_lr2'] * (curr_grad @ self.old_grad.T).diag()
+                        self.grad_weight = self.grad_weight / self.grad_weight.max()
+                        
+                        wandb.log({
+                            "grad_w0-10": self.grad_weight[0:10].mean().item(),
+                            "grad_w10-20": self.grad_weight[10:20].mean().item(),
+                            "grad_w20-30": self.grad_weight[20:30].mean().item(),
+                            "grad_w30-40": self.grad_weight[30:40].mean().item(),
+                            "grad_w40-50": self.grad_weight[40:50].mean().item(),
+                            "grad_w50-60": self.grad_weight[50:60].mean().item(),
+                            "grad_w60-70": self.grad_weight[60:70].mean().item(),
+                            "grad_w70-80": self.grad_weight[70:80].mean().item(),
+                            "grad_w80-90": self.grad_weight[80:90].mean().item(),
+                            "grad_w90-100": self.grad_weight[90:100].mean().item(),
+                            "step": self.step
                         })
                         
                         for i in range(self._total_classes):
@@ -351,8 +463,18 @@ class Learner(BaseLearner):
                 wandb.log({
                     'loss': loss.item(),
                     'loss_supervised': loss_supervised.item(),
-                    'loss_recab': loss_recab.item()
+                    'loss_recab': loss_recab.item(),
+                    'step': self.step
                     })
+
+                counts = torch.bincount(targets, minlength=100)
+                for i, c in enumerate(counts):
+                    wandb.log({
+                        f"class{i}": c.item(),
+                        'step': self.step
+                        })
+                
+                self.step += 1
                 
                 # buffer update
                 self.buffer.update(q.detach(), p.detach(), v.detach(), targets.detach(), f.detach(), query_update=False)
@@ -367,7 +489,11 @@ class Learner(BaseLearner):
                 self.scheduler.step()
             
             train_acc = np.around(tensor2numpy(correct) * 100 / total, decimals=2)
-
+            if self.args['blurry']:
+                _, _, _, mem_y, _, _ = self.buffer.random_retrieve(n_imgs=100)
+                test_sampler = OnlineTestSampler(self.test_dataset, mem_y.unique())
+                test_loader = DataLoader(self.test_dataset, batch_size=self.batch_size, sampler=test_sampler, num_workers=num_workers)
+                self.test_loader = test_loader
             if (epoch + 1) % 5 == 0:
                 test_acc = self._compute_accuracy(self._network, test_loader)
                 info = "Task {}, Epoch {}/{} => Loss {:.3f}, Train_accy {:.2f}, Test_accy {:.2f}".format(

@@ -11,6 +11,7 @@ from torch.utils.data import DataLoader
 from utils.inc_net import CodaPromptVitNet
 from models.base import BaseLearner
 from utils.toolkit import tensor2numpy
+import wandb
 
 # tune the model at first session with vpt, and then conduct simple shot.
 num_workers = 8
@@ -122,24 +123,13 @@ class Learner(BaseLearner):
 
                 # ce loss
                 loss = loss_supervised + prompt_loss.sum()
+                
+                # LR monitoring
+                lr = optimizer.param_groups[0]['lr']
+                wandb.log({'lr': lr})
 
                 optimizer.zero_grad()
                 loss.backward()
-                
-                if self.gradient_rw:
-                    # gradient reweighting
-                    grad_norm = []
-                    # accumulated gradients
-                    grad_norm.extend(torch.norm(self._network.fc.weight.grad, dim=1).data.cpu().numpy())
-
-                    gradall += np.array(grad_norm)
-                    # class-balance ratio
-                    grad_weight = np.min(gradall) / np.array(gradall)
-
-                    for i in range(self._total_classes):
-                        self._network.fc.weight.grad[i, :] = grad_weight[i] * self._network.fc.weight.grad[i, :]
-                        self._network.fc.bias.grad[i] = grad_weight[i] * self._network.fc.bias.grad[i]
-                
                 optimizer.step()
                 losses += loss.item()
 

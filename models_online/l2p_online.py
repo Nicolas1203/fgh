@@ -10,6 +10,9 @@ from utils_online.inc_net_online import PromptVitNetOnline
 from models.base import BaseLearner
 from utils.toolkit import tensor2numpy
 from buffer.buffer import ProtoBuffer, Reservoir, QueryReservoir
+from utils_online.si_blurry import IndexedDataset, OnlineSampler, OnlineTestSampler
+import wandb
+import sys
 
 # tune the model at first session with vpt, and then conduct simple shot.
 num_workers = 8
@@ -26,6 +29,13 @@ class Learner(BaseLearner):
         self.min_lr = args["min_lr"] if args["min_lr"] is not None else 1e-8
         self.recab_coef = args["recab_coef"]
         self.args = args
+        self.old_grad = None
+        self.m = 0
+        self.v = 0
+        self.beta1 = 0.9
+        self.beta2 = 0.999
+        self.step = 0
+        self.grad_weight = torch.ones(100, dtype=float).to(self._device)
 
         self.buffer = ProtoBuffer(
             max_size=args['nb_classes'],
@@ -59,16 +69,34 @@ class Learner(BaseLearner):
 
     def incremental_train(self, data_manager):
         self._cur_task += 1
-        self._total_classes = self._known_classes + data_manager.get_task_size(self._cur_task)
-        # self._network.update_fc(self._total_classes)
-        logging.info("Learning on {}-{}".format(self._known_classes, self._total_classes))
+        if self.args['blurry']:
+            self._total_classes = 100
+            train_dataset = data_manager.get_dataset(np.arange(0, self._total_classes),source="train", mode="train")
+            test_dataset = data_manager.get_dataset(np.arange(0, self._total_classes), source="test", mode="test" )
+        else:
+            self._total_classes = self._known_classes + data_manager.get_task_size(self._cur_task)
+            # self._network.update_fc(self._total_classes)
+            logging.info("Learning on {}-{}".format(self._known_classes, self._total_classes))
 
-        train_dataset = data_manager.get_dataset(np.arange(self._known_classes, self._total_classes),source="train", mode="train")
+            train_dataset = data_manager.get_dataset(np.arange(self._known_classes, self._total_classes),source="train", mode="train")
+            test_dataset = data_manager.get_dataset(np.arange(0, self._total_classes), source="test", mode="test" )
+        self.test_dataset = test_dataset
         self.train_dataset = train_dataset
+        if self.args['blurry']:
+            test_dataset = data_manager.get_dataset(np.arange(0, self._total_classes), source="test", mode="test" )
+            
+            self.train_dataset = IndexedDataset(self.train_dataset)
+            self.train_sampler = OnlineSampler(self.train_dataset, 10, 10, 50, self.args['seed'], False, 1)
+            self.train_loader = DataLoader(self.train_dataset, batch_size=self.batch_size, sampler=self.train_sampler, num_workers=num_workers, pin_memory=True)
+            
+            self.test_loader = DataLoader(self.test_dataset, batch_size=self.batch_size, shuffle=False, num_workers=num_workers, pin_memory=True)
+            self.train_sampler.set_task(self._cur_task)
+        else:
+            self.train_loader = DataLoader(train_dataset, batch_size=self.batch_size, shuffle=True, drop_last=True, num_workers=num_workers)
+            test_dataset = data_manager.get_dataset(np.arange(0, self._total_classes), source="test", mode="test" )
+            self.test_loader = DataLoader(test_dataset, batch_size=self.batch_size, shuffle=False, drop_last=False, num_workers=num_workers)
+            
         self.data_manager = data_manager
-        self.train_loader = DataLoader(train_dataset, batch_size=self.batch_size, shuffle=True, num_workers=num_workers)
-        test_dataset = data_manager.get_dataset(np.arange(0, self._total_classes), source="test", mode="test" )
-        self.test_loader = DataLoader(test_dataset, batch_size=self.batch_size, shuffle=False, num_workers=num_workers)
 
         if len(self._multiple_gpus) > 1:
             print('Multiple GPUs')
@@ -192,9 +220,9 @@ class Learner(BaseLearner):
                 
                 mem_y, mem_f= self.buffer.random_retrieve_f(n_imgs=100)
 
-                loss_recab = 0
+                loss_recab = torch.tensor([0]).to(self._device)
                 
-                 # fc recalibration
+                # fc recalibration
                 if len(mem_y) > 0:
                     logits_ori = self._network.forward_head(mem_f)
                     logits_ori[:, [i for i in range(100) if i not in mem_y.unique().long()]] = float('-inf')
@@ -206,11 +234,55 @@ class Learner(BaseLearner):
                 
                 if self.args["pull_constraint"] and 'reduce_sim' in output:
                     loss = loss - self.args["pull_constraint_coeff"] * output['reduce_sim']
-
+                
                 self.optim.zero_grad()
                 loss.backward()
+                
+                if self.args['gradient_rw'] == "learned2":
+                    # gradient reweighting
+                    curr_grad = self._network.backbone.head.weight.grad
+                    
+                    if self.old_grad is not None:
+                        self.m = self.beta1 * self.m + (1 - self.beta1) * curr_grad
+                        self.v = self.beta2 * self.v + (1 - self.beta2) * (curr_grad ** 2)
+                        m_hat = self.m / (1 - self.beta1 ** self.step)
+                        v_hat = self.v / (1 - self.beta2 ** self.step)
+                        curr_grad = m_hat / (torch.sqrt(v_hat) + 1e-8)
+                        
+                        self.grad_weight = self.grad_weight + self.args['hypergrad_lr2'] * (curr_grad @ self.old_grad.T).diag()
+                        
+                        wandb.log({
+                            "grad_w0-10": self.grad_weight[0:10].mean().item(),
+                            "grad_w10-20": self.grad_weight[10:20].mean().item(),
+                            "grad_w20-30": self.grad_weight[20:30].mean().item(),
+                            "grad_w30-40": self.grad_weight[30:40].mean().item(),
+                            "grad_w40-50": self.grad_weight[40:50].mean().item(),
+                            "grad_w50-60": self.grad_weight[50:60].mean().item(),
+                            "grad_w60-70": self.grad_weight[60:70].mean().item(),
+                            "grad_w70-80": self.grad_weight[70:80].mean().item(),
+                            "grad_w80-90": self.grad_weight[80:90].mean().item(),
+                            "grad_w90-100": self.grad_weight[90:100].mean().item(),
+                            "step": self.step
+                        })
+                        
+                        for i in range(self._total_classes):
+                            self._network.backbone.head.weight.grad[i, :] = self.grad_weight[i] * self._network.backbone.head.weight.grad[i, :]
+                            self._network.backbone.head.bias.grad[i] = self.grad_weight[i] * self._network.backbone.head.bias.grad[i]
+                    self.old_grad = curr_grad
+                    
+                self.step += 1
+                
                 self.optim.step()
                 losses += loss.item()
+                
+                if str(loss.item()) == 'nan':
+                    sys.exit(0)
+                
+                wandb.log({
+                    'loss': loss.item(),
+                    'loss_recab': loss_recab.item(),
+                    'step': self.step
+                    })
 
                 # buffer update
                 self.buffer.update(queries=None, keys=None, values=None, labels=targets.detach(), features=f.detach())

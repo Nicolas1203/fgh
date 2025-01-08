@@ -5,6 +5,7 @@
     "memory_per_class": 0,
     "fixed_memory": false,
     "shuffle": true,
+
     "init_cls": 10,
     "increment": 10,
     "model_name": "coda_prompt_online",
@@ -39,5 +40,7 @@
     "hypergrad_lr1": 0,
     "hypergrad_lr2": 1e-3,
 
-    "gradient_rw": "learned2"
+    "gradient_rw": "learned_normalized",
+    "decay_coef": 1,
+    "blurry": false
 }
