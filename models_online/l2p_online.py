@@ -294,7 +294,13 @@ class Learner(BaseLearner):
             if self.scheduler:
                 self.scheduler.step()
             train_acc = np.around(tensor2numpy(correct) * 100 / total, decimals=2)
-
+            
+            if self.args['blurry']:
+                _, _, _, mem_y, _, _ = self.buffer.random_retrieve(n_imgs=100)
+                test_sampler = OnlineTestSampler(self.test_dataset, mem_y.unique())
+                test_loader = DataLoader(self.test_dataset, batch_size=self.batch_size, sampler=test_sampler, num_workers=num_workers)
+                self.test_loader = test_loader
+            
             if (epoch + 1) % 5 == 0:
                 test_acc = self._compute_accuracy(self._network, test_loader)
                 info = "Task {}, Epoch {}/{} => Loss {:.3f}, Train_accy {:.2f}, Test_accy {:.2f}".format(

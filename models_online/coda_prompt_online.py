@@ -43,6 +43,7 @@ class Learner(BaseLearner):
         self.beta2 = 0.999
         self.step = 0
         self.grad_weight = torch.ones(100, dtype=float).to(self._device)
+        
         if self.args["buffer2"]:
             self.buffer2 = QueryReservoir(
                 max_size=2000,
@@ -454,6 +455,8 @@ class Learner(BaseLearner):
                             self._network.fc.bias.grad[i] = self.grad_weight[i] * self._network.fc.bias.grad[i]
                     self.old_grad = curr_grad
                 
+                self.step += 1
+                
                 self.optim.step()
                 losses += loss.item()
                 
@@ -474,7 +477,6 @@ class Learner(BaseLearner):
                         'step': self.step
                         })
                 
-                self.step += 1
                 
                 # buffer update
                 self.buffer.update(q.detach(), p.detach(), v.detach(), targets.detach(), f.detach(), query_update=False)
