@@ -39,7 +39,7 @@ class Learner(BaseLearner):
         self.beta1 = 0.9
         self.beta2 = 0.999
         self.step = 0
-        self.grad_weight = torch.ones(100, dtype=float).to(self._device)
+        self.grad_weight = torch.ones(self.args['nb_classes'], dtype=float).to(self._device)
 
         self.buffer = ProtoBuffer(
             max_size=args['nb_classes'],
@@ -75,7 +75,7 @@ class Learner(BaseLearner):
         self._cur_task += 1
         
         if self.args['blurry']:
-            self._total_classes = 100
+            self._total_classes = self.args['nb_classes']
             train_dataset = data_manager.get_dataset(np.arange(0, self._total_classes),source="train", mode="train")
             test_dataset = data_manager.get_dataset(np.arange(0, self._total_classes), source="test", mode="test" )
         else:
@@ -223,14 +223,14 @@ class Learner(BaseLearner):
                 
                 # logits[:, :self._known_classes] = float('-inf')
                 
-                mem_y, mem_f= self.buffer.random_retrieve_f(n_imgs=100)
+                mem_y, mem_f= self.buffer.random_retrieve_f(n_imgs=self.args['nb_classes'])
 
                 loss_recab = torch.tensor([0]).to(self._device)
                 
                  # fc recalibration
                 if len(mem_y) > 0:
                     logits_ori = self._network.forward_head(mem_f)
-                    logits_ori[:, [i for i in range(100) if i not in mem_y.unique().long()]] = float('-inf')
+                    logits_ori[:, [i for i in range(self.args['nb_classes']) if i not in mem_y.unique().long()]] = float('-inf')
                     logits_ori = logits_ori[:, :self._total_classes]
                     loss_recab = F.cross_entropy(logits_ori, mem_y.long()).mean()
                 
@@ -289,7 +289,7 @@ class Learner(BaseLearner):
                     'step': self.step
                     })
 
-                counts = torch.bincount(targets, minlength=100)
+                counts = torch.bincount(targets, minlength=self.args['nb_classes'])
                 for i, c in enumerate(counts):
                     wandb.log({
                         f"class{i}": c.item(),
@@ -308,7 +308,7 @@ class Learner(BaseLearner):
                 
             train_acc = np.around(tensor2numpy(correct) * 100 / total, decimals=2)
             if self.args['blurry']:
-                _, _, _, mem_y, _, _ = self.buffer.random_retrieve(n_imgs=100)
+                _, _, _, mem_y, _, _ = self.buffer.random_retrieve(n_imgs=self.args['nb_classes'])
                 test_sampler = OnlineTestSampler(self.test_dataset, mem_y.unique())
                 test_loader = DataLoader(self.test_dataset, batch_size=self.batch_size, sampler=test_sampler, num_workers=num_workers)
                 self.test_loader = test_loader
