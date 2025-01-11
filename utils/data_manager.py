@@ -7,10 +7,12 @@ from utils.data import iCIFAR10, iCIFAR100, iImageNet100, iImageNet1000, iCIFAR2
 
 
 class DataManager(object):
-    def __init__(self, dataset_name, shuffle, seed, init_cls, increment, args):
+    def __init__(self, dataset_name, shuffle, seed, init_cls, increment, args, **kwargs):
+        blurry = kwargs.get("blurry", False)
         self.args = args
         self.dataset_name = dataset_name
         self._setup_data(dataset_name, shuffle, seed)
+        if blurry: init_cls = len(self._class_order)
         assert init_cls <= len(self._class_order), "No enough classes."
         self._increments = [init_cls]
         while sum(self._increments) + increment < len(self._class_order):

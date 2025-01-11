@@ -40,7 +40,7 @@
     "hypergrad_lr1": 0,
     "hypergrad_lr2": 1e-3,
 
-    "gradient_rw": "learned_normalized",
+    "gradient_rw": "learned2",
     "decay_coef": 1,
     "blurry": false
 }

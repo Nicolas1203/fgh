@@ -42,7 +42,7 @@ class Learner(BaseLearner):
         self.beta1 = 0.9
         self.beta2 = 0.999
         self.step = 0
-        self.grad_weight = torch.ones(100, dtype=float).to(self._device)
+        self.grad_weight = torch.ones(self.args['nb_classes'], dtype=float).to(self._device)
         
         if self.args["buffer2"]:
             self.buffer2 = QueryReservoir(
@@ -79,7 +79,7 @@ class Learner(BaseLearner):
         #         if self._network.prompt is not None:
         #             self._network.prompt.process_task_count()
         if self.args['blurry']:
-            self._total_classes = 100
+            self._total_classes = self.args['nb_classes']
             train_dataset = data_manager.get_dataset(np.arange(0, self._total_classes),source="train", mode="train")
             test_dataset = data_manager.get_dataset(np.arange(0, self._total_classes), source="test", mode="test" )
         else:
@@ -169,7 +169,7 @@ class Learner(BaseLearner):
 
     def _init_train(self, train_loader, test_loader):
         prog_bar = tqdm(range(self.args['tuned_epoch']))
-        gradall = np.zeros(100, dtype=float)
+        gradall = np.zeros(self.args['nb_classes'], dtype=float)
         for _, epoch in enumerate(prog_bar):
             self._network.train()
 
@@ -195,7 +195,7 @@ class Learner(BaseLearner):
 
                 # Retrieving from buffer
                 # mem_q, mem_k, mem_v, mem_y, mem_f, n_up = self.buffer.random_retrieve(n_imgs=self.batch_size)
-                mem_q, mem_k, mem_v, mem_y, mem_f, n_up = self.buffer.random_retrieve(n_imgs=100)
+                mem_q, mem_k, mem_v, mem_y, mem_f, n_up = self.buffer.random_retrieve(n_imgs=self.args['nb_classes'])
                 # mem_q, mem_k, mem_v, mem_y, mem_f, _ = self.buffer.q_retrieve(n_imgs=self.args['retrieve_size'], queries=q, largest=self.args['largest'])
                 
                 loss_dist = 0
@@ -203,9 +203,9 @@ class Learner(BaseLearner):
                 if len(mem_q) > 0:
                     if self.buffer2 is not None:
                         if self.args['proto']:
-                            mem_q, mem_k, mem_v, _, _ = self.buffer2.random_retrieve(n_imgs=100)
+                            mem_q, mem_k, mem_v, _, _ = self.buffer2.random_retrieve(n_imgs=self.args['nb_classes'])
                         else:
-                            mem_q, mem_k, mem_v, mem_y, mem_f = self.buffer2.random_retrieve(n_imgs=100)
+                            mem_q, mem_k, mem_v, mem_y, mem_f = self.buffer2.random_retrieve(n_imgs=self.args['nb_classes'])
                         
                     new_k, new_v = self._network(x=None, old_q=mem_q)
                     
@@ -258,7 +258,7 @@ class Learner(BaseLearner):
                     
                     # fc recalibration
                     logits_ori = self._network.fc(mem_f)
-                    logits_ori[:, [i for i in range(100) if i not in mem_y.unique().long()]] = float('-inf')
+                    logits_ori[:, [i for i in range(self.args['nb_classes']) if i not in mem_y.unique().long()]] = float('-inf')
                     
                     # mem_y = mixed_y
                     # mem_f = mixed_x
@@ -470,7 +470,7 @@ class Learner(BaseLearner):
                     'step': self.step
                     })
 
-                counts = torch.bincount(targets, minlength=100)
+                counts = torch.bincount(targets, minlength=self.args['nb_classes'])
                 for i, c in enumerate(counts):
                     wandb.log({
                         f"class{i}": c.item(),
@@ -492,7 +492,7 @@ class Learner(BaseLearner):
             
             train_acc = np.around(tensor2numpy(correct) * 100 / total, decimals=2)
             if self.args['blurry']:
-                _, _, _, mem_y, _, _ = self.buffer.random_retrieve(n_imgs=100)
+                _, _, _, mem_y, _, _ = self.buffer.random_retrieve(n_imgs=self.args['nb_classes'])
                 test_sampler = OnlineTestSampler(self.test_dataset, mem_y.unique())
                 test_loader = DataLoader(self.test_dataset, batch_size=self.batch_size, sampler=test_sampler, num_workers=num_workers)
                 self.test_loader = test_loader

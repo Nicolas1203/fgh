@@ -49,25 +49,16 @@ def _train(args):
     _set_random(args["seed"])
     _set_device(args)
     print_args(args)
-
-    if args['blurry']:    
-        data_manager = DataManager(
-            args["dataset"],
-            args["shuffle"],
-            args["seed"],
-            100,
-            args["increment"],
-            args,
-        )
-    else:
-        data_manager = DataManager(
-            args["dataset"],
-            args["shuffle"],
-            args["seed"],
-            args["init_cls"],
-            args["increment"],
-            args,
-        )
+    
+    data_manager = DataManager(
+        args["dataset"],
+        args["shuffle"],
+        args["seed"],
+        args["init_cls"],
+        args["increment"],
+        args,
+        blurry=args['blurry'],
+    )
     args["nb_classes"] = data_manager.nb_classes # update args
     args["nb_tasks"] = data_manager.nb_tasks
     model = factory.get_model(args["model_name"], args)
