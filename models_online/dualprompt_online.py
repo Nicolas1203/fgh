@@ -71,7 +71,8 @@ class Learner(BaseLearner):
     def after_task(self):
         self._known_classes = self._total_classes
 
-    def incremental_train(self, data_manager):
+    def incremental_train(self, data_manager, **kwargs):
+        n_tasks = kwargs.get('n_tasks', 10)
         self._cur_task += 1
         
         if self.args['blurry']:
@@ -91,7 +92,7 @@ class Learner(BaseLearner):
             test_dataset = data_manager.get_dataset(np.arange(0, self._total_classes), source="test", mode="test" )
             
             self.train_dataset = IndexedDataset(self.train_dataset)
-            self.train_sampler = OnlineSampler(self.train_dataset, 10, 10, 50, self.args['seed'], False, 1)
+            self.train_sampler = OnlineSampler(self.train_dataset, n_tasks, 10, 50, self.args['seed'], False, 1)
             self.train_loader = DataLoader(self.train_dataset, batch_size=self.batch_size, sampler=self.train_sampler, num_workers=num_workers, pin_memory=True)
             
             self.test_loader = DataLoader(self.test_dataset, batch_size=self.batch_size, shuffle=False, num_workers=num_workers, pin_memory=True)
