@@ -219,7 +219,8 @@ class Learner(BaseLearner):
                 
                 # logits[:, :self._known_classes] = float('-inf')
                 
-                mem_y, mem_f= self.buffer.random_retrieve_f(n_imgs=self.args['nb_classes'])
+                mem_y, mem_f = self.buffer.random_retrieve_f(n_imgs=self.args['nb_classes'])
+                # mem_y, mem_f= self.buffer.random_retrieve_f(n_imgs=self.args['batch_size'])
 
                 loss_recab = torch.tensor([0]).to(self._device)
                 
@@ -227,19 +228,18 @@ class Learner(BaseLearner):
                 if len(mem_y) > 0:
                     logits_ori = self._network.forward_head(mem_f)
                     logits_ori[:, [i for i in range(self.args['nb_classes']) if i not in mem_y.unique().long()]] = float('-inf')
-                    logits_ori = logits_ori[:, :self._total_classes]
+                    # logits_ori = logits_ori[:, :self._total_classes]
                     loss_recab = F.cross_entropy(logits_ori, mem_y.long()).mean()
                 
-                loss = \
-                    (F.cross_entropy(logits, targets.long())).mean() + self.recab_coef * loss_recab
+                loss_classif = (F.cross_entropy(logits, targets.long())).mean()
+                loss = loss_classif + self.recab_coef * loss_recab
                 
                 if self.args["pull_constraint"] and 'reduce_sim' in output:
                     loss = loss - self.args["pull_constraint_coeff"] * output['reduce_sim']
                 
-                self.optim.zero_grad()
-                loss.backward()
-                
-                if self.args['gradient_rw'] == "learned2":
+                if self.args['gradient_rw'] == "learned2" or loss_recab == 0:
+                    self.optim.zero_grad()
+                    loss.backward()
                     # gradient reweighting
                     curr_grad = self._network.backbone.head.weight.grad
                     
@@ -266,6 +266,45 @@ class Learner(BaseLearner):
                             "step": self.step
                         })
                         
+                        for i in range(self._total_classes):
+                            self._network.backbone.head.weight.grad[i, :] = self.grad_weight[i] * self._network.backbone.head.weight.grad[i, :]
+                            self._network.backbone.head.bias.grad[i] = self.grad_weight[i] * self._network.backbone.head.bias.grad[i]
+                    self.old_grad = curr_grad
+                
+                if (self.args['gradient_rw'] == "learned3") and (loss_recab != 0):
+                    # self.optim.zero_grad()
+                    loss_recab.backward(retain_graph=True)
+                    
+                    # gradient reweighting
+                    curr_grad = self._network.backbone.head.weight.grad
+                    
+                    if self.old_grad is not None:
+                        self.m = self.beta1 * self.m + (1 - self.beta1) * curr_grad
+                        self.v = self.beta2 * self.v + (1 - self.beta2) * (curr_grad ** 2)
+                        m_hat = self.m / (1 - self.beta1 ** self.step)
+                        v_hat = self.v / (1 - self.beta2 ** self.step)
+                        curr_grad = m_hat / (torch.sqrt(v_hat) + 1e-8)
+                        
+                        self.grad_weight = self.grad_weight + self.args['hypergrad_lr2'] * (curr_grad @ self.old_grad.T).diag()
+                        
+                        wandb.log({
+                            "grad_w0-10": self.grad_weight[0:10].mean().item(),
+                            "grad_w10-20": self.grad_weight[10:20].mean().item(),
+                            "grad_w20-30": self.grad_weight[20:30].mean().item(),
+                            "grad_w30-40": self.grad_weight[30:40].mean().item(),
+                            "grad_w40-50": self.grad_weight[40:50].mean().item(),
+                            "grad_w50-60": self.grad_weight[50:60].mean().item(),
+                            "grad_w60-70": self.grad_weight[60:70].mean().item(),
+                            "grad_w70-80": self.grad_weight[70:80].mean().item(),
+                            "grad_w80-90": self.grad_weight[80:90].mean().item(),
+                            "grad_w90-100": self.grad_weight[90:100].mean().item(),
+                            "step": self.step
+                        })
+                    
+                    self.optim.zero_grad()
+                    loss.backward()
+
+                    if self.old_grad is not None:
                         for i in range(self._total_classes):
                             self._network.backbone.head.weight.grad[i, :] = self.grad_weight[i] * self._network.backbone.head.weight.grad[i, :]
                             self._network.backbone.head.bias.grad[i] = self.grad_weight[i] * self._network.backbone.head.bias.grad[i]

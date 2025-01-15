@@ -8,7 +8,7 @@ from utils.toolkit import count_parameters
 import os
 import numpy as np
 import wandb
-
+torch.multiprocessing.set_sharing_strategy('file_system')
 
 def train(args):
     seed_list = copy.deepcopy(args["seed"])

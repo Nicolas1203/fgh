@@ -228,7 +228,7 @@ class Learner(BaseLearner):
 
                 loss_recab = torch.tensor([0]).to(self._device)
                 
-                 # fc recalibration
+                # fc recalibration
                 if len(mem_y) > 0:
                     logits_ori = self._network.forward_head(mem_f)
                     logits_ori[:, [i for i in range(self.args['nb_classes']) if i not in mem_y.unique().long()]] = float('-inf')

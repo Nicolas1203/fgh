@@ -48,6 +48,8 @@ def get_model(model_name, args):
         from models.fecam import Learner
     elif name == 'dgr':
         from models.dgr import Learner
+    elif name == 'mvp':
+        from models_online.mvp import Learner
     else:
         assert 0
     return Learner(args)
