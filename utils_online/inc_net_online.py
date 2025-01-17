@@ -155,6 +155,41 @@ def get_backbone(args, pretrained=False):
             return model
         else:
             raise NotImplementedError("Inconsistent model name and model type")
+    elif '_convprompt' in name:
+        if args["model_name"] == "convprompt_online":
+            from backbone_online import vit_convprompt_online
+            model = timm.create_model(
+                "vit_base_patch16_224_in21k",
+                pretrained=args["pretrained"],
+                num_classes=args["nb_classes"],
+                drop_rate=args["drop"],
+                drop_path_rate=args["drop_path"],
+                drop_block_rate=None,
+                prompt_length=args["length"],
+                embedding_key=args["embedding_key"],
+                prompt_init=args["prompt_key_init"],
+                prompt_pool=args["prompt_pool"],
+                prompt_key=args["prompt_key"],
+                pool_size=args["size"],
+                num_tasks=args["num_tasks"],
+                kernel_size=args["kernel_size"],
+                top_k=args["top_k"],
+                batchwise_prompt=args["batchwise_prompt"],
+                prompt_key_init=args["prompt_key_init"],
+                head_type=args["head_type"],
+                use_prompt_mask=args["use_prompt_mask"],
+                use_g_prompt=args["use_g_prompt"],
+                g_prompt_length=args["g_prompt_length"],
+                g_prompt_layer_idx=args["g_prompt_layer_idx"],
+                use_prefix_tune_for_g_prompt=args["use_prefix_tune_for_g_prompt"],
+                use_e_prompt=args["use_e_prompt"],
+                e_prompt_layer_idx=args["e_prompt_layer_idx"],
+                use_prefix_tune_for_e_prompt=args["use_prefix_tune_for_e_prompt"],
+                same_key_value=args["same_key_value"],
+                prompts_per_task=args["num_prompts_per_task"],
+                args=args,
+            )
+            return model
     # Coda_Prompt
     elif '_coda_prompt' in name:
         from backbone import vit_coda_promtpt
@@ -382,7 +417,7 @@ class MVP(nn.Module):
                  num_classes    : int   = 100,
                  lambd          : float = 1.0,
                  use_mask       : bool  = True,
-                 use_contrastiv : bool  = False,
+                 use_contrastiv : bool  = True,
                  use_last_layer : bool  = True,
                  backbone_name  : str   = 'vit_base_patch16_224_l2p',
                  **kwargs):

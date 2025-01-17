@@ -252,20 +252,22 @@ class Learner(BaseLearner):
                 for j in range(len(y)):
                     y[j] = self.exposed_classes.index(y[j].item())
 
-                logit, loss_ori, f = self.model_forward(x, y)
+                logit, loss_vanilla, f = self.model_forward(x, y)
 
-                mem_y, mem_f= self.buffer.random_retrieve_f(n_imgs=self.args['nb_classes'])
+                mem_y, mem_f = self.buffer.random_retrieve_f(n_imgs=self.args['nb_classes'])
                 
                 loss_recab = torch.tensor([0]).to(self._device)
                 
                 # fc recalibration
                 if len(mem_y) > 0:
                     logits_ori = self._network.forward_head(mem_f)
+                    for j in range(len(mem_y)):
+                        mem_y[j] = self.exposed_classes.index(mem_y[j].item())
                     logits_ori[:, [i for i in range(self.args['nb_classes']) if i not in mem_y.unique().long()]] = float('-inf')
                     # logits_ori = logits_ori[:, :self._total_classes]
                     loss_recab = F.cross_entropy(logits_ori, mem_y.long()).mean()
                 
-                loss = loss_ori + self.recab_coef * loss_recab
+                loss = loss_vanilla + self.recab_coef * loss_recab
 
                 # LR monitoring
                 lr = self.optim.param_groups[0]['lr']

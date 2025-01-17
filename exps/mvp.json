@@ -33,7 +33,7 @@
     "proto": false,
     "num_heads": 1,
 
-    "recab_coef": 0,
+    "recab_coef": 1,
     "retrieve_size": 100,
     
     "random_lr": false,
