@@ -121,7 +121,7 @@ def num_new_prompts(class_mask, task_id, args=None):
         dataset_name = get_dataset_name(args)
         if dataset_name == "others":
             return k
-        path = os.getcwd()+"/../ConvPrompt/descriptors/descriptors_"+dataset_name+".json"
+        path = os.getcwd() + "/ConvPrompt/descriptors/descriptors_"+dataset_name+".json"
 
         if not os.path.exists(path):
             print("path: ", path)

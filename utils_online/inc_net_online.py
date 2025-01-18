@@ -171,7 +171,7 @@ def get_backbone(args, pretrained=False):
                 prompt_pool=args["prompt_pool"],
                 prompt_key=args["prompt_key"],
                 pool_size=args["size"],
-                num_tasks=args["num_tasks"],
+                num_tasks=1,
                 kernel_size=args["kernel_size"],
                 top_k=args["top_k"],
                 batchwise_prompt=args["batchwise_prompt"],
@@ -837,6 +837,19 @@ class PromptVitNetOnline(nn.Module):
             return x
     def forward_head(self, x):
         return self.backbone.forward_head2(x)
+
+
+# conv_prompt
+class ConvPromptVitNetOnline(nn.Module):
+    def __init__(self, args, pretrained):
+        super().__init__()
+        self.backbone = get_backbone(args, pretrained)
+
+    def forward(self, x, task_id=-1, train=False):
+        cls_features = None 
+        x = self.backbone(x, task_id=-1, cls_features=cls_features, train=train)
+        return x
+
 
 # coda_prompt
 class CodaPromptVitNetOnline(nn.Module):
