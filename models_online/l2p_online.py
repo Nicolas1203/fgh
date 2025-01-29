@@ -35,6 +35,7 @@ class Learner(BaseLearner):
         self.beta1 = 0.9
         self.beta2 = 0.999
         self.step = 0
+        self.prev_f = None
         self.grad_weight = torch.ones(self.args['nb_classes'], dtype=float).to(self._device)
 
         self.buffer = ProtoBuffer(
@@ -44,6 +45,7 @@ class Learner(BaseLearner):
         )
         
         # Freeze the parameters for ViT.
+        self.args["freeze"] = False if self.args["no_freeze"] else self.args["freeze"]
         if self.args["freeze"]:
             for p in self._network.original_backbone.parameters():
                 p.requires_grad = False
@@ -220,6 +222,16 @@ class Learner(BaseLearner):
                 # logits[:, :self._known_classes] = float('-inf')
                 
                 mem_y, mem_f = self.buffer.random_retrieve_f(n_imgs=self.args['nb_classes'])
+                
+                if self.prev_f is None:
+                    self.prev_f = mem_f
+                elif len(self.prev_f) == len(mem_f):
+                    wandb.log({
+                        "proto_diff": (((self.prev_f - mem_f)**2).sum(1)**0.5).mean().item()
+                        # "step": self.step
+                    })
+                else:
+                    self.prev_f = mem_f
                 # mem_y, mem_f= self.buffer.random_retrieve_f(n_imgs=self.args['batch_size'])
 
                 loss_recab = torch.tensor([0]).to(self._device)
@@ -237,9 +249,10 @@ class Learner(BaseLearner):
                 if self.args["pull_constraint"] and 'reduce_sim' in output:
                     loss = loss - self.args["pull_constraint_coeff"] * output['reduce_sim']
                 
+                self.optim.zero_grad()
+                loss.backward()
+                
                 if self.args['gradient_rw'] == "learned":
-                    self.optim.zero_grad()
-                    loss.backward()
                     # gradient reweighting
                     curr_grad = self._network.backbone.head.weight.grad
                     
@@ -268,8 +281,6 @@ class Learner(BaseLearner):
                     self.old_grad = curr_grad
                 
                 if self.args['gradient_rw'] == "learned2":
-                    self.optim.zero_grad()
-                    loss.backward()
                     # gradient reweighting
                     curr_grad = self._network.backbone.head.weight.grad
                     
@@ -302,8 +313,6 @@ class Learner(BaseLearner):
                     self.old_grad = curr_grad
                 
                 if self.args['gradient_rw'] == "w_bias_adamw":
-                    self.optim.zero_grad()
-                    loss.backward()
                     # gradient reweighting
                     curr_W = self._network.backbone.head.weight.grad
                     curr_B = self._network.backbone.head.bias.grad
@@ -346,8 +355,6 @@ class Learner(BaseLearner):
                     self.old_grad = curr_grad
                 
                 if self.args['gradient_rw'] == "w_adamw":
-                    self.optim.zero_grad()
-                    loss.backward()
                     # gradient reweighting
                     # curr_W = self._network.backbone.head.weight.grad
                     # curr_B = self._network.backbone.head.bias.grad
@@ -389,8 +396,6 @@ class Learner(BaseLearner):
                     self.old_grad = curr_grad
                 
                 if self.args['gradient_rw'] == "w_bias":
-                    self.optim.zero_grad()
-                    loss.backward()
                     # gradient reweighting
                     curr_W = self._network.backbone.head.weight.grad
                     curr_B = self._network.backbone.head.bias.grad

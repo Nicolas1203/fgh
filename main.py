@@ -35,6 +35,7 @@ def setup_parser():
     parser.add_argument('--sweep', action='store_true', default=False,
                         help='Enable wandb sweep.')
     parser.add_argument('--optimizer', default='adam', help='Optim to use.')
+    parser.add_argument('--no_freeze', action='store_true', default=False)
     return parser
 
 if __name__ == '__main__':

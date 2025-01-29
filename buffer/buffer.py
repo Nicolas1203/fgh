@@ -367,7 +367,7 @@ class ProtoBuffer(Buffer):
                     self.buffer_f[:self.n_added_so_far]
                     )
         indices = self.n_updated.nonzero().view(-1)
-        indices = indices[torch.randperm(indices.size(0))[:n_imgs]]
+        # indices = indices[torch.randperm(indices.size(0))[:n_imgs]]
         ret_labs = self.buffer_l[indices]
         ret_feats = self.buffer_f[indices]
         return ret_labs.to(self.device), ret_feats.to(self.device)

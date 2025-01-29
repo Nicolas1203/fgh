@@ -394,10 +394,9 @@ class Learner(BaseLearner):
                 #     loss = loss + 0.01 * l1_loss
                 #     prompt_loss = torch.norm(self.old_prompt.detach() - self._network.backbone.e_prompt.prompt, p=1)
                 #     loss = loss + 0.01 * prompt_loss
-                
+                self.optim.zero_grad()
+                loss.backward()
                 if self.args['gradient_rw'] == "learned2":
-                    self.optim.zero_grad()
-                    loss.backward()
                     # gradient reweighting
                     curr_grad = self._network.backbone.head.weight.grad
                     
@@ -430,8 +429,6 @@ class Learner(BaseLearner):
                     self.old_grad = curr_grad
                 
                 if self.args['gradient_rw'] == "w_bias_adamw":
-                    self.optim.zero_grad()
-                    loss.backward()
                     # gradient reweighting
                     curr_W = self._network.backbone.head.weight.grad
                     curr_B = self._network.backbone.head.bias.grad
@@ -474,8 +471,6 @@ class Learner(BaseLearner):
                     self.old_grad = curr_grad
                 
                 if self.args['gradient_rw'] == "w_adamw":
-                    self.optim.zero_grad()
-                    loss.backward()
                     # gradient reweighting
                     # curr_W = self._network.backbone.head.weight.grad
                     # curr_B = self._network.backbone.head.bias.grad
@@ -517,8 +512,6 @@ class Learner(BaseLearner):
                     self.old_grad = curr_grad
                 
                 if self.args['gradient_rw'] == "w_bias":
-                    self.optim.zero_grad()
-                    loss.backward()
                     # gradient reweighting
                     curr_W = self._network.backbone.head.weight.grad
                     curr_B = self._network.backbone.head.bias.grad

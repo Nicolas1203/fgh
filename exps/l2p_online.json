@@ -47,8 +47,8 @@
     "pull_constraint_coeff": 0.1,
 
     "hypergrad_lr1": 0,
-    "hypergrad_lr2": 1,
+    "hypergrad_lr2": 0,
     "recab_coef": 1,
     "blurry": false,
-    "gradient_rw": "learned4"
+    "gradient_rw": "w_bias"
 }

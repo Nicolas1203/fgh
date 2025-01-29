@@ -25,7 +25,7 @@ class Learner(BaseLearner):
     def __init__(self, args):
         super().__init__(args)
     
-        self._network = MVP()
+        self._network = MVP(num_classes=self.args['nb_classes'])
 
         self.batch_size = args["batch_size"]
         self.init_lr = args["init_lr"]
@@ -364,12 +364,12 @@ class Learner(BaseLearner):
                     'step': self.step
                     })
 
-                counts = torch.bincount(targets, minlength=self.args['nb_classes'])
-                for i, c in enumerate(counts):
-                    wandb.log({
-                        f"class{i}": c.item(),
-                        'step': self.step
-                        })
+                # counts = torch.bincount(targets, minlength=self.args['nb_classes'])
+                # for i, c in enumerate(counts):
+                #     wandb.log({
+                #         f"class{i}": c.item(),
+                #         'step': self.step
+                #         })
                 
                 # buffer update
                 self.buffer.update(queries=None, keys=None, values=None, labels=targets.detach(), features=f.detach())
