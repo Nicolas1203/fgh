@@ -207,7 +207,7 @@ class ProtoBuffer(Buffer):
         self.register_buffer('buffer_v', torch.FloatTensor(self.max_size, 20, self.shape[0]).fill_(0))
         # self.register_buffer('buffer_aqk', torch.FloatTensor(self.max_size, int(5 * n_comp)).fill_(0))
         self.register_buffer('n_updated', torch.LongTensor(self.max_size).fill_(0))
-        # self.register_buffer('w_updated', torch.FloatTensor(self.max_size).fill_(0))
+        self.register_buffer('w_updated', torch.FloatTensor(self.max_size).fill_(0))
         self.drop_method = kwargs.get('drop_method', 'random')
 
     def update(self, queries=None, keys=None, values=None, labels=None, features=None, **kwargs):
@@ -260,67 +260,92 @@ class ProtoBuffer(Buffer):
         Args:
             queries (torch.tensor): stream queries seen by the buffer
         """
-        loss = kwargs.get('loss', None)
-        for q, k, v, l, f, lo in zip(queries, keys, values, labels, features, loss):
-            q, k, v, l, f = q.cpu(), k.cpu(), v.cpu(), l.long().cpu(), f.cpu()
-            self.buffer_f[l] = (self.buffer_f[l] * self.n_updated[l] + f) / (self.n_updated[l] + 1)
+        weights = kwargs.get('weights', None)
+        weights = weights[labels]
+        for l, f, w in zip(labels, features, weights):
+            l, f, w = l.long().cpu(), f.cpu(), w.cpu()
+            self.buffer_f[l] = (self.buffer_f[l] * self.w_updated[l] + w*f) / (self.w_updated[l] + w)
             self.buffer_l[l] = l
+            self.w_updated[l] += w
             self.n_updated[l] += 1
             
-            # init the first q values
-            if self.n_added_so_far < self.max_size:
-                self.buffer_q[self.n_added_so_far] = q
-                self.buffer_k[self.n_added_so_far] = k
-                self.buffer_v[self.n_added_so_far] = v
-            else:
-                # q_norm = q / torch.sqrt((q**2).sum())
-                # buffer_q_norm = self.buffer_q / torch.sqrt((self.buffer_q ** 2)).sum(1, keepdim=True)
-                sim = q @ self.buffer_q.T
-                
-                idx = sim.argmax()
-                # sim = q @ self.buffer_k[:, 0, :].T
-                
-                idx = sim.argmax()
-
-                self.buffer_q[idx] = q
-                self.buffer_k[idx] = k
-                self.buffer_v[idx] = v
-                
-                self.w_updated[idx] += 1
             self.n_seen_so_far += 1
             self.n_added_so_far += 1
-            
+    
     def update3(self, queries, keys, values, labels, features, **kwargs):
         """Update buffer with the given list of images and labels.
             Note that labels are not used update selection, only when storing the image in memory.
         Args:
             queries (torch.tensor): stream queries seen by the buffer
         """
-        loss = kwargs.get('loss', None)
-        for q, k, v, l, f, lo in zip(queries, keys, values, labels, features, loss):
-            q, k, v, l, f = q.cpu(), k.cpu(), v.cpu(), l.long().cpu(), f.cpu()
-            self.buffer_f[l] = (self.buffer_f[l] * self.n_updated[l] + f) / (self.n_updated[l] + 1)
+        weights = kwargs.get('weights', None)
+        weights = weights[labels]
+        for l, f, w in zip(labels, features, weights):
+            l, f, w = l.long().cpu(), f.cpu(), w.cpu()
+            w = 1 / (w + 1e-6)
+            self.buffer_f[l] = (self.buffer_f[l] * self.w_updated[l] + w*f) / (self.w_updated[l] + w)
             self.buffer_l[l] = l
+            self.w_updated[l] += w
             self.n_updated[l] += 1
-            
-            # init the first q values
-            if self.n_added_so_far < self.max_size:
-                self.buffer_q[self.n_added_so_far] = q
-                self.buffer_k[self.n_added_so_far] = k
-                self.buffer_v[self.n_added_so_far] = v
-            else:
-                # q_norm = q / torch.sqrt((q**2).sum())
-                # buffer_q_norm = self.buffer_q / torch.sqrt((self.buffer_q ** 2)).sum(1, keepdim=True)
-                sim = q @ self.buffer_q.T
-                
-                idx = sim.argmax()
-                self.buffer_q[idx] = (self.buffer_q[idx] * self.w_updated[idx] + q) / (self.w_updated[idx] + 1)
-                self.buffer_k[idx] = (self.buffer_k[idx] * self.w_updated[idx] + k) / (self.w_updated[idx] + 1)
-                self.buffer_v[idx] = (self.buffer_v[idx] * self.w_updated[idx] + v) / (self.w_updated[idx] + 1)
-                
-                self.w_updated[idx] += 1
+
             self.n_seen_so_far += 1
             self.n_added_so_far += 1
+    
+    def update_ema(self, queries, keys, values, labels, features, **kwargs):
+        """Update buffer with the given list of images and labels.
+            Note that labels are not used update selection, only when storing the image in memory.
+        Args:
+            queries (torch.tensor): stream queries seen by the buffer
+        """
+        alpha = kwargs.get('ema_proto', 0.9)  # EMA smoothing factor
+
+        for l, f in zip(labels, features):
+            l, f= l.long().cpu(), f.cpu()
+
+            if self.n_updated[l] == 0:
+                self.buffer_f[l] = f  # Initialize with first feature
+                # self.w_updated[l] = 1
+            else:
+                self.buffer_f[l] = alpha * f + (1 - alpha) * self.buffer_f[l]
+                # self.w_updated[l] = alpha * w + (1 - alpha) * self.w_updated[l]
+
+            self.buffer_l[l] = l
+            self.n_updated[l] += 1
+            self.n_seen_so_far += 1
+            self.n_added_so_far += 1
+
+            
+    # def update3(self, queries, keys, values, labels, features, **kwargs):
+    #     """Update buffer with the given list of images and labels.
+    #         Note that labels are not used update selection, only when storing the image in memory.
+    #     Args:
+    #         queries (torch.tensor): stream queries seen by the buffer
+    #     """
+    #     loss = kwargs.get('loss', None)
+    #     for q, k, v, l, f, lo in zip(queries, keys, values, labels, features, loss):
+    #         q, k, v, l, f = q.cpu(), k.cpu(), v.cpu(), l.long().cpu(), f.cpu()
+    #         self.buffer_f[l] = (self.buffer_f[l] * self.n_updated[l] + f) / (self.n_updated[l] + 1)
+    #         self.buffer_l[l] = l
+    #         self.n_updated[l] += 1
+            
+    #         # init the first q values
+    #         if self.n_added_so_far < self.max_size:
+    #             self.buffer_q[self.n_added_so_far] = q
+    #             self.buffer_k[self.n_added_so_far] = k
+    #             self.buffer_v[self.n_added_so_far] = v
+    #         else:
+    #             # q_norm = q / torch.sqrt((q**2).sum())
+    #             # buffer_q_norm = self.buffer_q / torch.sqrt((self.buffer_q ** 2)).sum(1, keepdim=True)
+    #             sim = q @ self.buffer_q.T
+                
+    #             idx = sim.argmax()
+    #             self.buffer_q[idx] = (self.buffer_q[idx] * self.w_updated[idx] + q) / (self.w_updated[idx] + 1)
+    #             self.buffer_k[idx] = (self.buffer_k[idx] * self.w_updated[idx] + k) / (self.w_updated[idx] + 1)
+    #             self.buffer_v[idx] = (self.buffer_v[idx] * self.w_updated[idx] + v) / (self.w_updated[idx] + 1)
+                
+    #             self.w_updated[idx] += 1
+    #         self.n_seen_so_far += 1
+    #         self.n_added_so_far += 1
     
     def update_aqk(self, queries, keys, values, labels, features, loss, aqk, **kwargs):
         """Update buffer with the given list of images and labels.

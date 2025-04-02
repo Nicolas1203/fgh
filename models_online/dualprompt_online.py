@@ -123,7 +123,7 @@ class Learner(BaseLearner):
 
         # if self._cur_task > 0 and self.args["reinit_optimizer"]:
         #     optimizer = self.get_optimizer()
-            
+        
         self._init_train(train_loader, test_loader)
 
     def get_optimizer(self):
@@ -360,16 +360,37 @@ class Learner(BaseLearner):
                     'loss_recab': loss_recab.item(),
                     'step': self.step
                     })
-
-                # counts = torch.bincount(targets, minlength=self.args['nb_classes'])
-                # for i, c in enumerate(counts):
-                #     wandb.log({
-                #         f"class{i}": c.item(),
-                #         'step': self.step
-                #         })
                 
                 # buffer update
-                self.buffer.update(queries=None, keys=None, values=None, labels=targets.detach(), features=f.detach())
+                if self.args['update_proto'] == 'vanilla':
+                    self.buffer.update(queries=None, keys=None, values=None, labels=targets.detach(), features=f.detach())
+                elif self.args['update_proto'] == 'weighted1':
+                    self.buffer.update2(
+                        queries=None,
+                        keys=None,
+                        values=None,
+                        labels=targets.detach(),
+                        features=f.detach(),
+                        weights=self.grad_weight.detach()
+                        )
+                elif self.args['update_proto'] == 'weighted2':
+                    self.buffer.update3(
+                        queries=None,
+                        keys=None,
+                        values=None,
+                        labels=targets.detach(),
+                        features=f.detach(),
+                        weights=self.grad_weight.detach()
+                        )
+                elif self.args['update_proto'] == 'ema':
+                    self.buffer.update_ema(
+                        queries=None,
+                        keys=None,
+                        values=None,
+                        labels=targets.detach(),
+                        features=f.detach(),
+                        ema_proto=self.args['ema_proto']
+                    )
 
                 _, preds = torch.max(logits, dim=1)
                 correct += preds.eq(targets.expand_as(preds)).cpu().sum()
