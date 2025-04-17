@@ -37,7 +37,7 @@ class Learner(BaseLearner):
     def after_task(self):
         self._known_classes = self._total_classes
 
-    def incremental_train(self, data_manager):
+    def incremental_train(self, data_manager, **kwargs):
         self._cur_task += 1
         self._total_classes = self._known_classes + data_manager.get_task_size(
             self._cur_task
@@ -107,8 +107,8 @@ class Learner(BaseLearner):
 
                 loss_recab = 0
                 
-                 # fc recalibration
-                if len(mem_y) > 0:
+                # fc recalibration
+                if len(mem_y) > 0 and self.recab_coef > 0:
                     logits_ori = self._network.fc(mem_f)['logits']
                     logits_ori[:, [i for i in range(self._total_classes) if i not in mem_y.unique().long()]] = float('-inf')
                     logits_ori = logits_ori[:, :self._total_classes]

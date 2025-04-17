@@ -1,6 +1,6 @@
 {
     "prefix": " ",
-    "dataset": "imagenetr",
+    "dataset": "cub",
     "memory_size": 0,
     "memory_per_class": 0,
     "fixed_memory": false,
@@ -18,7 +18,7 @@
     "batch_size": 10,
     "weight_decay": 0,
     "min_lr": 1e-5,
-    "optimizer": "adam",
+    "optimizer": "adamHD",
     "scheduler": "constant",
     "reinit_optimizer": false,
 
@@ -33,15 +33,15 @@
     "proto": false,
     "num_heads": 1,
 
-    "recab_coef": 1,
+    "recab_coef": 0,
     "retrieve_size": 100,
     
     "random_lr": false,
     "hypergrad_lr1": 0,
-    "hypergrad_lr2": 1e-3,
+    "hypergrad_lr2": 0,
 
-    "gradient_rw": "manual",
+    "gradient_rw": "learned2",
     "manual_grad_weight": 10,
     "decay_coef": 1,
-    "blurry": true
+    "blurry": false
 }

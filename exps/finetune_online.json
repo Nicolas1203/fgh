@@ -9,12 +9,12 @@
     "increment": 10,
     "model_name": "finetune_online",
     "backbone_type": "vit_base_patch16_224",
-    "device": ["1"],
+    "device": ["0"],
     "seed": [1993],
-    "optimizer": "sgd",
+    "optimizer": "adam",
     
     "init_epoch": 1,
-    "init_lr": 1e-3,
+    "init_lr": 5e-3,
     "init_milestones": [60, 120, 170],
     "init_lr_decay": 0.1,
     "init_weight_decay": 0.0005,
@@ -24,6 +24,9 @@
     "lrate_decay": 0.1,
     "batch_size": 10,
     "weight_decay": 2e-4,
-    "recab_coef": 1,
-    "freeze": false
+    "recab_coef": 0,
+    "freeze": true,
+
+    "blurry": false,
+    "top_k": 1
 }

@@ -59,8 +59,9 @@
     "recab_coef": 1,
     "hypergrad_lr1": 0,
     "hypergrad_lr2": 1,
+    "hypergrad_lr3": 0,
     "gradient_rw": "learned2",
     "blurry": true,
-    "update_proto": "ema",
+    "update_proto": "dual",
     "ema_proto": 0.8
 }

@@ -14,11 +14,11 @@
     "seed": [1993],
     
     "tuned_epoch": 1,
-    "init_lr": 0.01,
+    "init_lr": 0.0005,
     "batch_size": 10,
     "weight_decay": 0,
     "min_lr": 1e-5,
-    "optimizer": "adam",
+    "optimizer": "adamHD",
     "scheduler": "constant",
     "reinit_optimizer": true,
 
@@ -48,7 +48,7 @@
 
     "hypergrad_lr1": 0,
     "hypergrad_lr2": 0,
-    "recab_coef": 1,
-    "blurry": false,
-    "gradient_rw": "w_bias"
+    "recab_coef": 0,
+    "blurry": true,
+    "gradient_rw": "learned"
 }

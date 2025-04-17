@@ -830,11 +830,12 @@ class PromptVitNetOnline(nn.Module):
             else:
                 cls_features = None
         if return_features:
-            x, f = self.backbone(x, task_id=task_id, cls_features=cls_features, train=train, return_features=return_features)
-            return x, f
+            x = self.backbone(x, task_id=task_id, cls_features=cls_features, train=train)
+            return x, cls_features
         else:
             x = self.backbone(x, task_id=task_id, cls_features=cls_features, train=train)
             return x
+    
     def forward_head(self, x):
         return self.backbone.forward_head2(x)
 

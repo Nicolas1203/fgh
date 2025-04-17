@@ -54,6 +54,8 @@ def get_model(model_name, args):
         from models.convprompt import Learner
     elif name == 'convprompt_online':
         from models_online.convprompt_online import Learner
+    elif name == 'slda':
+        from models_online.SLDA import Learner
     else:
         assert 0
     return Learner(args)
