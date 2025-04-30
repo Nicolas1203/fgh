@@ -1,6 +1,6 @@
 {
     "prefix": " ",
-    "dataset": "cifar224",
+    "dataset": "cub",
     "memory_size": 0,
     "memory_per_class": 0,
     "fixed_memory": false,
@@ -11,14 +11,14 @@
     "backbone_type": "vit_base_patch16_224_l2p",
     "get_original_backbone": true,
     "device": ["0"],
-    "seed": [1993],
+    "seed": [1],
     
     "tuned_epoch": 1,
-    "init_lr": 0.0005,
-    "batch_size": 10,
+    "init_lr": 0.005,
+    "batch_size": 100,
     "weight_decay": 0,
     "min_lr": 1e-5,
-    "optimizer": "adamHD",
+    "optimizer": "adam",
     "scheduler": "constant",
     "reinit_optimizer": true,
 
@@ -48,7 +48,10 @@
 
     "hypergrad_lr1": 0,
     "hypergrad_lr2": 0,
-    "recab_coef": 0,
+    "hypergrad_lr3": 1,
+    "clamp": 1000,
+    "hg_ema": 1,
+    "recab_coef": 1,
     "blurry": true,
-    "gradient_rw": "learned"
+    "gradient_rw": "learnedD"
 }

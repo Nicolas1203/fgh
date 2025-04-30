@@ -49,8 +49,13 @@ class Learner(BaseLearner):
         self.beta1 = 0.9
         self.beta2 = 0.999
         self.step = 0
-        self.grad_weight = torch.ones(self.args['nb_classes'], dtype=float).to(self._device)
-        
+        if self.args["gradient_rw"] == "learnedD":
+            self.grad_weight = {}
+            self.old_grad = {}
+            self.m = {}
+            self.v = {}
+        else:            
+            self.grad_weight = torch.ones(self.args['nb_classes'], dtype=float).to(self._device)        
         self.exposed_classes = []
         
         self.buffer = ProtoBuffer(
@@ -348,6 +353,29 @@ class Learner(BaseLearner):
                             self._network.backbone.head.weight.grad[i, :] = self.grad_weight[i] * self._network.backbone.head.weight.grad[i, :]
                             self._network.backbone.head.bias.grad[i] = self.grad_weight[i] * self._network.backbone.head.bias.grad[i]
                     self.old_grad = curr_grad
+                
+                if self.args['gradient_rw'] == "learnedD":
+                    # gradient reweighting
+                    for i, (name, param) in enumerate(self._network.named_parameters()):
+                        curr_grad = param.grad
+                        if curr_grad is not None:
+                            if str(i) in self.grad_weight.keys():
+                                self.m[str(i)] = self.beta1 * self.m[str(i)] + (1 - self.beta1) * curr_grad
+                                self.v[str(i)] = self.beta2 * self.v[str(i)] + (1 - self.beta2) * curr_grad ** 2
+                                m_hat = self.m[str(i)] / (1 - self.beta1 ** self.step)
+                                v_hat = self.v[str(i)] / (1 - self.beta2 ** self.step)
+                                curr_grad = m_hat / (torch.sqrt(v_hat) + 1e-8)
+                                
+                                self.grad_weight[str(i)] = self.grad_weight[str(i)] + self.args['hypergrad_lr3'] * curr_grad * self.old_grad[str(i)]
+                                self.grad_weight[str(i)] = torch.clamp(self.grad_weight[str(i)], 0, self.args['clamp'])
+
+                                param.grad = self.grad_weight[str(i)] * param.grad
+                                wandb.log({"grad_w" + str(i): self.grad_weight[str(i)].mean().item(), "step": self.step})
+                            else:
+                                self.grad_weight[str(i)] = 1.0
+                                self.m[str(i)] = 0.0
+                                self.v[str(i)] = 0.0
+                        self.old_grad[str(i)] = curr_grad
                 
                 self.step += 1
                 

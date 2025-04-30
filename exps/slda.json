@@ -1,6 +1,6 @@
 {
     "prefix": "reproduce",
-    "dataset": "cifar224",
+    "dataset": "cub",
     "memory_size": 0,
     "memory_per_class": 0,
     "fixed_memory": false,
@@ -10,7 +10,7 @@
     "model_name": "slda",
     "backbone_type": "vit_base_patch16_224",
     "device": ["0"],
-    "seed": [1993],
+    "seed": [0],
     "optimizer": "adam",
     
     "init_epoch": 1,
@@ -22,12 +22,12 @@
     "lrate": 1e-3,
     "milestones": [40, 70],
     "lrate_decay": 0.1,
-    "batch_size": 10,
+    "batch_size": 100,
     "weight_decay": 2e-4,   
     "recab_coef": 1,
     "freeze": true,
 
-    "blurry": false,
+    "blurry": true,
     "top_k": 1
 
 }

@@ -1,6 +1,6 @@
 {
     "prefix": " ",
-    "dataset": "cifar224",
+    "dataset": "cub",
     "memory_size": 0,
     "memory_per_class": 0,
     "fixed_memory": false,
@@ -56,12 +56,14 @@
     "pull_constraint_coeff": 0.1,
     "same_key_value": false,
 
-    "recab_coef": 1,
     "hypergrad_lr1": 0,
-    "hypergrad_lr2": 1,
+    "hypergrad_lr2": 0,
     "hypergrad_lr3": 0,
-    "gradient_rw": "learned2",
+    "clamp": 1000,
+    "hg_ema": 1,
+    "recab_coef": 0,
     "blurry": true,
-    "update_proto": "dual",
-    "ema_proto": 0.8
+    "gradient_rw": "learnedD",
+    "update_proto": "vanilla",
+    "ema_proto": 0
 }

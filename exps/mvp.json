@@ -36,13 +36,15 @@
     "recab_coef": 1,
     "retrieve_size": 100,
     
-    "random_lr": false,
     "hypergrad_lr1": 0,
     "hypergrad_lr2": 0,
-
-    "gradient_rw": "learned2",
+    "hypergrad_lr3": 1,
+    "clamp": 1000,
+    "hg_ema": 1,
+    "recab_coef": 1,
+    "blurry": true,
+    "gradient_rw": "learnedD",
     "decay_coef": 1,
-    "blurry": false,
 
     "use_mask": true
 }

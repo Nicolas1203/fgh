@@ -11,14 +11,14 @@
     "model_name": "coda_prompt_online",
     "backbone_type": "vit_base_patch16_224_coda_prompt",
     "device": ["0"],
-    "seed": [0],
+    "seed": [1],
     
     "tuned_epoch": 1,
-    "init_lr": 0.0001,
-    "batch_size": 10,
+    "init_lr": 0.005,
+    "batch_size": 100,
     "weight_decay": 0,
     "min_lr": 1e-5,
-    "optimizer": "adamHD",
+    "optimizer": "adam",
     "scheduler": "constant",
     "reinit_optimizer": false,
 
@@ -38,10 +38,15 @@
     
     "random_lr": false,
     "hypergrad_lr1": 0,
-    "hypergrad_lr2": 0,
+    "hypergrad_lr2": 1,
 
-    "gradient_rw": "learned2",
-    "manual_grad_weight": 10,
-    "decay_coef": 1,
-    "blurry": false
+    "hypergrad_lr1": 0,
+    "hypergrad_lr2": 0,
+    "hypergrad_lr3": 1,
+    "clamp": 1000,
+    "hg_ema": 1,
+    "recab_coef": 1,
+    "blurry": false,
+    "gradient_rw": "learnedD",
+    "update_proto": "vanilla"
 }
