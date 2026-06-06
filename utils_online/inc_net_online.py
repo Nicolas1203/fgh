@@ -2,6 +2,7 @@ from typing import TypeVar, Iterable
 import copy
 import logging
 import torch
+import math
 import torch.nn.functional as F
 from torch import nn
 from backbone.linears import SimpleLinear, SplitCosineLinear, CosineLinear, EaseCosineLinear, SimpleContinualLinear
@@ -10,6 +11,7 @@ import timm
 
 def get_backbone(args, pretrained=False):
     name = args["backbone_type"].lower()
+    pretrained = args.get("pretrained", pretrained)
     # SimpleCIL or SimpleCIL w/ Finetune
     if name == "pretrained_vit_b16_224" or name == "vit_base_patch16_224":
         model = timm.create_model("vit_base_patch16_224",pretrained=True, num_classes=0)
@@ -18,6 +20,24 @@ def get_backbone(args, pretrained=False):
     elif name == "pretrained_vit_b16_224_in21k" or name == "vit_base_patch16_224_in21k":
         model = timm.create_model("vit_base_patch16_224_in21k",pretrained=True, num_classes=0)
         model.out_dim = 768
+        return model.eval()
+    elif name in {
+        "pretrained_resnet18",
+        "pretrained_resnet34",
+        "pretrained_resnet50",
+        "pretrained_resnet101",
+        "pretrained_resnet152",
+        "resnet18",
+        "resnet34",
+        "resnet50",
+        "resnet101",
+        "resnet152",
+    }:
+        from backbone import resnet as resnet_backbone
+
+        backbone_name = name.replace("pretrained_", "")
+        backbone_fn = getattr(resnet_backbone, backbone_name)
+        model = backbone_fn(pretrained=pretrained, args=args)
         return model.eval()
 
     elif '_memo' in name:
@@ -125,6 +145,7 @@ def get_backbone(args, pretrained=False):
     elif '_dualprompt' in name:
         if args["model_name"] == "dualprompt_online":
             from backbone import vit_dualprompt
+            print( args["backbone_type"])
             model = timm.create_model(
                 args["backbone_type"],
                 pretrained=args["pretrained"],
@@ -251,20 +272,34 @@ class BaseNet(nn.Module):
         else:
             self.model_type = 'vit'
 
+        normalize_pretrained_cnn = self.model_type == 'cnn' and args.get("pretrained", pretrained)
+        mean = torch.tensor([0.485, 0.456, 0.406]).view(1, 3, 1, 1)
+        std = torch.tensor([0.229, 0.224, 0.225]).view(1, 3, 1, 1)
+        if not normalize_pretrained_cnn:
+            mean = torch.zeros_like(mean)
+            std = torch.ones_like(std)
+        self.register_buffer("_input_mean", mean, persistent=False)
+        self.register_buffer("_input_std", std, persistent=False)
+
     @property
     def feature_dim(self):
         return self.backbone.out_dim
 
+    def _prepare_inputs(self, x):
+        if self.model_type == 'cnn':
+            return (x - self._input_mean) / self._input_std
+        return x
+
     def extract_vector(self, x):
         if self.model_type == 'cnn':
-            self.backbone(x)['features']
+            return self.backbone(self._prepare_inputs(x))['features']
         else:
             return self.backbone(x)
 
     def forward(self, x):
         if self.model_type == 'cnn':
-            x = self.backbone(x)
-            out = self.fc(x['features'])
+            x = self.backbone(self._prepare_inputs(x))
+            out = {"logits": self.fc(x['features'])}
             """
             {
                 'fmaps': [x_1, x_2, ..., x_n],
@@ -295,6 +330,7 @@ class BaseNet(nn.Module):
         self.eval()
 
         return self
+
 
 
 class IncrementalNetOnline(BaseNet):
@@ -328,18 +364,23 @@ class IncrementalNetOnline(BaseNet):
         self.fc.weight.data[-increment:, :] *= gamma
 
     def generate_fc(self, in_dim, out_dim):
-        fc = SimpleLinear(in_dim, out_dim)
+        # fc = SimpleLinear(in_dim, out_dim)
+        fc = nn.Linear(in_dim, out_dim)
         return fc
 
     def forward(self, x):
         if self.model_type == 'cnn':
-            x = self.backbone(x)
-            out = self.fc(x["features"])
+            x = self.backbone(self._prepare_inputs(x))
+            out = {"logits": self.fc(x["features"])}
             out.update(x)
         else:
-            x = self.backbone(x)
-            out = self.fc(x)
-            out.update({"features": x})
+            out = {}
+            f = self.backbone(x)
+            out["features"] = f
+            logits = self.fc(f)
+            out["logits"] = logits
+            #
+            # out.update({"features": x})
 
         if hasattr(self, "gradcam") and self.gradcam:
             out["gradcam_gradients"] = self._gradcam_gradients
@@ -371,6 +412,266 @@ class IncrementalNetOnline(BaseNet):
             forward_hook
         )
 
+
+class oLORA(IncrementalNetOnline):
+    def __init__(self, args, pretrained, gradcam=False):
+        super().__init__(args, pretrained)
+        self.backbone = LoRA_ViT_timm(vit_model=self.backbone, r=4, num_classes=args['nb_classes']).cuda()
+
+    def forward(self, x):
+        out = {}
+        f = self.backbone.lora_vit(x)
+        # logits = self.backbone.fc(f)
+        logits = f
+        out["logits"] = logits
+        out["pre_logits"] = f
+        return out
+
+class LoRA_ViT_timm(nn.Module):
+    def __init__(self, vit_model, r: int = 4, num_classes: int = 0, lora_layer=None):
+        super(LoRA_ViT_timm, self).__init__()
+
+        assert r > 0
+        if lora_layer:
+            self.lora_layer = lora_layer
+        else:
+            self.lora_layer = list(range(len(vit_model.blocks)))
+
+        # dim = vit_model.head.in_features
+        # create for storage, then we can init them or load weights
+        self.w_As = []  # These are linear layers
+        self.w_Bs = []
+        self.wnew_As = []
+        self.wnew_Bs = []
+
+        # lets freeze first
+        for param in vit_model.parameters():
+            param.requires_grad = False
+
+        # Here, we do the surgery
+        for t_layer_i, blk in enumerate(vit_model.blocks):
+            # If we only want few lora layer instead of all
+            if t_layer_i not in self.lora_layer:
+                continue
+            w_qkv_linear = blk.attn.qkv
+            self.dim = w_qkv_linear.in_features
+            w_a_linear_q = nn.Linear(self.dim, r, bias=False)
+            w_b_linear_q = nn.Linear(r, self.dim, bias=False)
+            w_a_linear_v = nn.Linear(self.dim, r, bias=False)
+            w_b_linear_v = nn.Linear(r, self.dim, bias=False)
+            # Freeze w_A and w_B parameters
+            w_a_linear_q.weight.requires_grad = False
+            w_b_linear_q.weight.requires_grad = False
+            w_a_linear_v.weight.requires_grad = False
+            w_b_linear_v.weight.requires_grad = False
+            # Add: new set of lora
+            wnew_a_linear_q = nn.Linear(self.dim, r, bias=False)
+            wnew_b_linear_q = nn.Linear(r, self.dim, bias=False)
+            wnew_a_linear_v = nn.Linear(self.dim, r, bias=False)
+            wnew_b_linear_v = nn.Linear(r, self.dim, bias=False)
+            # Assign custom attributes to wnew_a and wnew_b
+            setattr(wnew_a_linear_q.weight, '_is_wnew_a', True)
+            setattr(wnew_a_linear_v.weight, '_is_wnew_a', True)
+            setattr(wnew_b_linear_q.weight, '_is_wnew_b', True)
+            setattr(wnew_b_linear_v.weight, '_is_wnew_b', True)
+            # Assign custom attributes to w_a and w_b
+            setattr(w_a_linear_q.weight, '_is_w_a', True)
+            setattr(w_a_linear_v.weight, '_is_w_a', True)
+            setattr(w_b_linear_q.weight, '_is_w_b', True)
+            setattr(w_b_linear_v.weight, '_is_w_b', True)
+            self.w_As.append(w_a_linear_q)
+            self.w_Bs.append(w_b_linear_q)
+            self.w_As.append(w_a_linear_v)
+            self.w_Bs.append(w_b_linear_v)
+            self.wnew_As.append(wnew_a_linear_q)
+            self.wnew_Bs.append(wnew_b_linear_q)
+            self.wnew_As.append(wnew_a_linear_v)
+            self.wnew_Bs.append(wnew_b_linear_v)
+            blk.attn.qkv = _LoRA_qkv_timm(
+                w_qkv_linear,
+                w_a_linear_q,
+                w_b_linear_q,
+                w_a_linear_v,
+                w_b_linear_v,
+                wnew_a_linear_q,
+                wnew_b_linear_q,
+                wnew_a_linear_v,
+                wnew_b_linear_v,
+            )
+        self.reset_parameters()
+        self.lora_vit = vit_model
+        self.proj_3d = nn.Linear(num_classes * 30, num_classes)
+        if num_classes > 0:
+            self.lora_vit.reset_classifier(num_classes=num_classes)
+            # self.fc = nn.Linear(
+                # self.dim, num_classes)
+
+    def save_fc_parameters(self, filename: str) -> None:
+        r"""Only safetensors is supported now.
+
+        pip install safetensor if you do not have one installed yet.
+        """
+        assert filename.endswith(".safetensors")
+        _in = self.fc.in_features
+        _out = self.fc.out_features
+        fc_tensors = {f"fc_{_in}in_{_out}out": self.fc.weight}
+        save_file(fc_tensors, filename)
+
+    def load_fc_parameters(self, filename: str) -> None:
+        r"""Only safetensors is supported now.
+
+        pip install safetensor if you do not have one installed yet.
+        """
+
+        assert filename.endswith(".safetensors")
+        _in = self.fc.in_features
+        _out = self.fc.out_features
+        with safe_open(filename, framework="pt") as f:
+            saved_key = f"fc_{_in}in_{_out}out"
+            try:
+                saved_tensor = f.get_tensor(saved_key)
+                self.fc.weight = Parameter(saved_tensor)
+            except ValueError:
+                print("this fc weight is not for this model")
+
+    def save_lora_parameters(self, filename: str) -> None:
+        r"""Only safetensors is supported now.
+
+        pip install safetensor if you do not have one installed yet.
+
+        save both lora and fc parameters.
+        """
+
+        assert filename.endswith(".safetensors")
+
+        num_layer = len(self.w_As)  # actually, it is half
+        a_tensors = {f"w_a_{i:03d}": self.w_As[i].weight for i in range(num_layer)}
+        b_tensors = {f"w_b_{i:03d}": self.w_Bs[i].weight for i in range(num_layer)}
+
+        _in = self.fc.in_features
+        _out = self.fc.out_features
+        fc_tensors = {f"fc_{_in}in_{_out}out": self.fc.weight}
+
+        merged_dict = {**a_tensors, **b_tensors, **fc_tensors}
+        save_file(merged_dict, filename)
+
+    def load_lora_parameters(self, filename: str) -> None:
+        r"""Only safetensors is supported now.
+
+        pip install safetensor if you do not have one installed yet.\
+
+        load both lora and fc parameters.
+        """
+
+        assert filename.endswith(".safetensors")
+
+        with safe_open(filename, framework="pt") as f:
+            for i, w_A_linear in enumerate(self.w_As):
+                saved_key = f"w_a_{i:03d}"
+                saved_tensor = f.get_tensor(saved_key)
+                w_A_linear.weight = Parameter(saved_tensor)
+
+            for i, w_B_linear in enumerate(self.w_Bs):
+                saved_key = f"w_b_{i:03d}"
+                saved_tensor = f.get_tensor(saved_key)
+                w_B_linear.weight = Parameter(saved_tensor)
+
+            # for i, wnew_A_linear in enumerate(self.wnew_As):
+            #     saved_key = f"w_a_{i:03d}"
+            #     saved_tensor = f.get_tensor(saved_key)
+            #     wnew_A_linear.weight = Parameter(saved_tensor)
+
+            # for i, wnew_B_linear in enumerate(self.wnew_Bs):
+            #     saved_key = f"w_b_{i:03d}"
+            #     saved_tensor = f.get_tensor(saved_key)
+            #     wnew_B_linear.weight = Parameter(saved_tensor)
+
+            _in = self.fc.in_features
+            _out = self.fc.out_features
+            saved_key = f"fc_{_in}in_{_out}out"
+            try:
+                saved_tensor = f.get_tensor(saved_key)
+                self.fc.weight = Parameter(saved_tensor)
+            except ValueError:
+                print("this fc weight is not for this model")
+
+    def update_and_reset_lora_parameters(self):
+        # Update w_A and w_B weights and reset wnew_A and wnew_B weights
+        for i in range(len(self.w_As)):
+            self.w_As[i].weight.data += self.wnew_As[i].weight.data
+            self.w_Bs[i].weight.data += self.wnew_Bs[i].weight.data
+            self.reset_lora_new_parameters(i)
+
+    def reset_lora_new_parameters(self, index):
+        # Reset the wnew_A and wnew_B weights to zeros or initial state
+        nn.init.kaiming_uniform_(self.wnew_As[index].weight, a=math.sqrt(5))
+        nn.init.zeros_(self.wnew_Bs[index].weight)
+
+    def reset_parameters(self) -> None:
+        for w_A in self.w_As:
+            nn.init.zeros_(w_A.weight)
+        for w_B in self.w_Bs:
+            nn.init.zeros_(w_B.weight)
+        for wnew_A in self.wnew_As:
+            nn.init.kaiming_uniform_(wnew_A.weight, a=math.sqrt(5))
+        for wnew_B in self.wnew_Bs:
+            nn.init.zeros_(wnew_B.weight)
+
+    def forward(self, x, use_new: bool = True):
+        out = {}
+        f = self.lora_vit(x)
+        logits = self.fc(f)
+        out["logits"] = logits
+        out["pre_logits"] = f
+        return out
+
+class _LoRA_qkv_timm(nn.Module):
+    """In timm it is implemented as
+    self.qkv = nn.Linear(dim, dim * 3, bias=qkv_bias)
+
+    B, N, C = x.shape
+    qkv = self.qkv(x).reshape(B, N, 3, self.num_heads, self.head_dim).permute(2, 0, 3, 1, 4)
+    q, k, v = qkv.unbind(0)
+
+    """
+
+    def __init__(
+        self,
+        qkv: nn.Module,
+        linear_a_q: nn.Module,
+        linear_b_q: nn.Module,
+        linear_a_v: nn.Module,
+        linear_b_v: nn.Module,
+        linear_new_a_q: nn.Module,
+        linear_new_b_q: nn.Module,
+        linear_new_a_v: nn.Module,
+        linear_new_b_v: nn.Module,
+    ):
+        super().__init__()
+        self.qkv = qkv
+        self.linear_a_q = linear_a_q
+        self.linear_b_q = linear_b_q
+        self.linear_a_v = linear_a_v
+        self.linear_b_v = linear_b_v
+        self.linear_new_a_q = linear_new_a_q
+        self.linear_new_b_q = linear_new_b_q
+        self.linear_new_a_v = linear_new_a_v
+        self.linear_new_b_v = linear_new_b_v
+        self.dim = qkv.in_features
+        self.w_identity = torch.eye(qkv.in_features)
+
+    def forward(self, x, use_new=True):
+        qkv = self.qkv(x)  # B,N,3*org_C
+        new_q = self.linear_b_q(self.linear_a_q(x))
+        new_v = self.linear_b_v(self.linear_a_v(x))
+        qkv[:, :, : self.dim] += new_q
+        qkv[:, :, -self.dim :] += new_v
+        if use_new:
+            new_q = self.linear_new_b_q(self.linear_new_a_q(x))
+            new_v = self.linear_new_b_v(self.linear_new_a_v(x))
+            qkv[:, :, : self.dim] += new_q
+            qkv[:, :, -self.dim :] += new_v
+        return qkv
 
 class CosineIncrementalNet(BaseNet):
     def __init__(self, args, pretrained, nb_proxy=1):
@@ -744,7 +1045,7 @@ class SimpleCosineIncrementalNet(BaseNet):
         super().__init__(args, pretrained)
 
     def update_fc(self, nb_classes, nextperiod_initialization=None):
-        fc = self.generate_fc(self.feature_dim, nb_classes).to(self._device)
+        fc = self.generate_fc(self.feature_dim, nb_classes).to(self.cuda())
         if self.fc is not None:
             nb_output = self.fc.out_features
             weight = copy.deepcopy(self.fc.weight.data)
@@ -752,7 +1053,7 @@ class SimpleCosineIncrementalNet(BaseNet):
             if nextperiod_initialization is not None:
                 weight = torch.cat([weight, nextperiod_initialization])
             else:
-                weight = torch.cat([weight, torch.zeros(nb_classes - nb_output, self.feature_dim).to(self._device)])
+                weight = torch.cat([weight, torch.zeros(nb_classes - nb_output, self.feature_dim).to(self.cuda())])
             fc.weight = nn.Parameter(weight)
         del self.fc
         self.fc = fc
@@ -774,7 +1075,7 @@ class SimpleVitNet(BaseNet):
             feature_dim = self.RP_dim
         else:
             feature_dim = self.feature_dim
-        fc = self.generate_fc(feature_dim, nb_classes).to(self._device)
+        fc = self.generate_fc(feature_dim, nb_classes).to(self.cuda())
         if self.fc is not None:
             nb_output = self.fc.out_features
             weight = copy.deepcopy(self.fc.weight.data)
@@ -782,7 +1083,7 @@ class SimpleVitNet(BaseNet):
             if nextperiod_initialization is not None:
                 weight = torch.cat([weight, nextperiod_initialization])
             else:
-                weight = torch.cat([weight, torch.zeros(nb_classes - nb_output, feature_dim).to(self._device)])
+                weight = torch.cat([weight, torch.zeros(nb_classes - nb_output, feature_dim).to(self.cuda())])
             fc.weight = nn.Parameter(weight)
         del self.fc
         self.fc = fc
@@ -912,7 +1213,7 @@ class MultiBranchCosineIncrementalNet(BaseNet):
             self.model_type='vit'
 
     def update_fc(self, nb_classes, nextperiod_initialization=None):
-        fc = self.generate_fc(self._feature_dim, nb_classes).to(self._device)
+        fc = self.generate_fc(self._feature_dim, nb_classes).to(self.cuda())
         if self.fc is not None:
             nb_output = self.fc.out_features
             weight = copy.deepcopy(self.fc.weight.data)
@@ -920,7 +1221,7 @@ class MultiBranchCosineIncrementalNet(BaseNet):
             if nextperiod_initialization is not None:
                 weight = torch.cat([weight, nextperiod_initialization])
             else:
-                weight = torch.cat([weight, torch.zeros(nb_classes - nb_output, self._feature_dim).to(self._device)])
+                weight = torch.cat([weight, torch.zeros(nb_classes - nb_output, self._feature_dim).to(self.cuda())])
             fc.weight = nn.Parameter(weight)
         del self.fc
         self.fc = fc
@@ -937,7 +1238,6 @@ class MultiBranchCosineIncrementalNet(BaseNet):
             features = [backbone(x) for backbone in self.backbones]       
 
         features = torch.cat(features, 1)
-        # import pdb; pdb.set_trace()
         out = self.fc(features)
         out.update({"features": features})
         return out
@@ -1252,11 +1552,11 @@ class EaseNet(BaseNet):
         self._cur_task += 1
         
         if self._cur_task == 0:
-            self.proxy_fc = self.generate_fc(self.out_dim, self.init_cls).to(self._device)
+            self.proxy_fc = self.generate_fc(self.out_dim, self.init_cls).to(self.cuda())
         else:
-            self.proxy_fc = self.generate_fc(self.out_dim, self.inc).to(self._device)
+            self.proxy_fc = self.generate_fc(self.out_dim, self.inc).to(self.cuda())
         
-        fc = self.generate_fc(self.feature_dim, nb_classes).to(self._device)
+        fc = self.generate_fc(self.feature_dim, nb_classes).to(self.cuda())
         fc.reset_parameters_to_zero()
         
         if self.fc is not None:

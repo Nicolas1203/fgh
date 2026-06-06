@@ -38,7 +38,6 @@ from timm.models.registry import register_model
 
 
 
-# import ipdb
 
 
 _logger = logging.getLogger(__name__)
@@ -867,6 +866,5 @@ def vit_large_patch16_224_in21k_ssf(pretrained=False, **kwargs):
     model_kwargs = dict(patch_size=16, embed_dim=1024, depth=24, num_heads=16, **kwargs)
     model = _create_vision_transformer('vit_large_patch16_224_in21k', pretrained=pretrained, **model_kwargs)
     return model
-
 
 

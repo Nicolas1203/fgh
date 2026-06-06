@@ -1,6 +1,6 @@
 {
     "prefix": " ",
-    "dataset": "cifar224",
+    "dataset": "cub",
     "memory_size": 0,
     "memory_per_class": 0,
     "fixed_memory": false,
@@ -11,11 +11,11 @@
     "model_name": "mvp",
     "backbone_type": "vit_base_patch16_224_l2p",
     "device": ["0"],
-    "seed": [0],
+    "seed": [1],
     
     "tuned_epoch": 1,
     "init_lr": 0.005,
-    "batch_size": 10,
+    "batch_size": 100,
     "weight_decay": 0,
     "min_lr": 1e-5,
     "optimizer": "adam",
@@ -38,13 +38,15 @@
     
     "hypergrad_lr1": 0,
     "hypergrad_lr2": 0,
-    "hypergrad_lr3": 1,
+    "hypergrad_lr3": 0,
     "clamp": 1000,
     "hg_ema": 1,
-    "recab_coef": 1,
-    "blurry": true,
+    "recab_coef": 0,
+    "blurry": false,
     "gradient_rw": "learnedD",
     "decay_coef": 1,
 
-    "use_mask": true
+    "use_mask": true,
+    "mvp_alpha": 0.5,
+    "mvp_gamma": 2
 }

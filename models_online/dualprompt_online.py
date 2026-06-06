@@ -10,8 +10,12 @@ from utils_online.inc_net_online import PromptVitNetOnline
 from models.base import BaseLearner
 from utils.toolkit import tensor2numpy
 from buffer.buffer import ProtoBuffer, Reservoir, QueryReservoir
-from hypergrad import SGDHD, AdamHD
+from utils_online.gradient_reweighting import (
+    apply_gradient_reweighting,
+    init_gradient_reweight_state,
+)
 from utils_online.si_blurry import IndexedDataset, OnlineSampler, OnlineTestSampler
+from hypergrad import SGDHD, AdamHD
 import wandb
 import sys
 
@@ -41,6 +45,7 @@ class Learner(BaseLearner):
         self.beta1 = 0.9
         self.beta2 = 0.999
         self.step = 0
+        self.grad_reweight_state = init_gradient_reweight_state()
         
         if self.args["gradient_rw"] == "learnedB" or self.args["gradient_rw"] == "learnedC" or self.args["gradient_rw"] == "learnedC":
             self.grad_weight = torch.ones((self.args['nb_classes'], 769), dtype=torch.float32).to(self._device)
@@ -163,7 +168,7 @@ class Learner(BaseLearner):
             optimizer = AdamHD(
                 filter(lambda p: p.requires_grad, self._network.parameters()),
                 lr=self.init_lr, 
-                hypergrad_lr=self.args['hypergrad_lr1'])
+                hypergrad_lr=self.args['hypergrad_lr1'], betas=(0.9, 0.999))
 
         return optimizer
     
@@ -263,6 +268,31 @@ class Learner(BaseLearner):
 
                 self.optim.zero_grad()
                 loss.backward()
+
+                shared_reweight_applied = False
+                if self.args['gradient_rw'] in {"learned", "learnedD", "rprop_param", "rprop_layer"} and (
+                    self.args['gradient_rw'] in {"rprop_param", "rprop_layer"}
+                    or self.args.get('hypergrad_lr3', 0) > 0
+                ):
+                    reweight_logs = apply_gradient_reweighting(
+                        self._network.named_parameters(),
+                        self.grad_reweight_state,
+                        self.args['gradient_rw'],
+                        step=self.step + 1,
+                        hypergrad_lr=self.args.get('hypergrad_lr3', 0.0),
+                        clamp=self.args.get('clamp', 1000.0),
+                        eta_plus=self.args.get('rprop_eta_plus', 1.2),
+                        eta_minus=self.args.get('rprop_eta_minus', 0.5),
+                        min_weight=self.args.get('grad_weight_min', 1e-3),
+                        filter_fn=lambda name, _: (
+                            "prompt" in name
+                            or name.endswith("head.weight")
+                            or name.endswith("head.bias")
+                        ),
+                    )
+                    if reweight_logs:
+                        wandb.log({**reweight_logs, "step": self.step})
+                    shared_reweight_applied = True
                 
                 if self.args['gradient_rw'] == "sgd_bias":
                     # gradient reweighting
@@ -398,7 +428,7 @@ class Learner(BaseLearner):
                         self._network.backbone.head.bias.grad = self.grad_weight[:,-1].to(torch.float32) * self._network.backbone.head.bias.grad
                     self.old_grad = curr_grad
                     
-                if self.args['gradient_rw'] == "learnedD":
+                if self.args['gradient_rw'] == "learnedD" and not shared_reweight_applied:
                     # gradient reweighting
                     for i, (name, param) in enumerate(self._network.named_parameters()):
                         curr_grad = param.grad

@@ -198,6 +198,7 @@ class ProtoBuffer(Buffer):
         """
         super().__init__(max_size=max_size, shape=shape, device=device, n_classes=kwargs.get('n_classes', 10))
         n_comp = kwargs.get('n_comp', 100)
+        print("SHAPE OF BUFFER", shape)
         self.n_seen_so_far = 0
         self.n_added_so_far = 0
         self.register_buffer('buffer_q', torch.FloatTensor(self.max_size, self.shape[0]).fill_(0))

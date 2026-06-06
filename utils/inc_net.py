@@ -258,20 +258,34 @@ class BaseNet(nn.Module):
         else:
             self.model_type = 'vit'
 
+        normalize_pretrained_cnn = self.model_type == 'cnn' and args.get("pretrained", pretrained)
+        mean = torch.tensor([0.485, 0.456, 0.406]).view(1, 3, 1, 1)
+        std = torch.tensor([0.229, 0.224, 0.225]).view(1, 3, 1, 1)
+        if not normalize_pretrained_cnn:
+            mean = torch.zeros_like(mean)
+            std = torch.ones_like(std)
+        self.register_buffer("_input_mean", mean, persistent=False)
+        self.register_buffer("_input_std", std, persistent=False)
+
     @property
     def feature_dim(self):
         return self.backbone.out_dim
 
+    def _prepare_inputs(self, x):
+        if self.model_type == 'cnn':
+            return (x - self._input_mean) / self._input_std
+        return x
+
     def extract_vector(self, x):
         if self.model_type == 'cnn':
-            self.backbone(x)['features']
+            return self.backbone(self._prepare_inputs(x))['features']
         else:
             return self.backbone(x)
 
     def forward(self, x):
         if self.model_type == 'cnn':
-            x = self.backbone(x)
-            out = self.fc(x['features'])
+            x = self.backbone(self._prepare_inputs(x))
+            out = {"logits": self.fc(x['features'])}
             """
             {
                 'fmaps': [x_1, x_2, ..., x_n],
@@ -340,7 +354,7 @@ class IncrementalNet(BaseNet):
 
     def forward(self, x):
         if self.model_type == 'cnn':
-            x = self.backbone(x)
+            x = self.backbone(self._prepare_inputs(x))
             out = self.fc(x["features"])
             out.update(x)
         else:
@@ -705,7 +719,6 @@ class MultiBranchCosineIncrementalNet(BaseNet):
             features = [backbone(x) for backbone in self.backbones]       
 
         features = torch.cat(features, 1)
-        # import pdb; pdb.set_trace()
         out = self.fc(features)
         out.update({"features": features})
         return out

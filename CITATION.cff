@@ -1,0 +1,16 @@
+cff-version: 1.2.0
+message: "If you use this code, please cite the associated TMLR 2026 paper."
+title: "From Offline to Online Memory-Free and Task-Free Continual Learning via Fine-Grained Hypergradients"
+type: article
+authors:
+  - family-names: Michel
+    given-names: Nicolas
+  - family-names: Wang
+    given-names: Maorong
+  - family-names: He
+    given-names: Jiangpeng
+  - family-names: Yamasaki
+    given-names: Toshihiko
+journal: "Transactions on Machine Learning Research"
+date-released: 2026
+url: "https://arxiv.org/abs/2502.18762"

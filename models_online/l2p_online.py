@@ -10,8 +10,13 @@ from utils_online.inc_net_online import PromptVitNetOnline
 from models.base import BaseLearner
 from utils.toolkit import tensor2numpy
 from buffer.buffer import ProtoBuffer, Reservoir, QueryReservoir
-from hypergrad import SGDHD, AdamHD
 from utils_online.si_blurry import IndexedDataset, OnlineSampler, OnlineTestSampler
+from hypergrad import SGDHD, AdamHD
+from utils_online.gradient_reweighting import (
+    apply_gradient_reweighting,
+    init_gradient_reweight_state,
+)
+
 import wandb
 import sys
 
@@ -42,6 +47,7 @@ class Learner(BaseLearner):
         self.old_grad_weight = 0
         self.classes_seen_so_far = torch.LongTensor(size=(0,)).to(self._device)
         self.n_seen = 0
+        self.grad_reweight_state = init_gradient_reweight_state()
         
         if self.args["gradient_rw"] == "learnedB" or self.args["gradient_rw"] == "learnedA" or self.args["gradient_rw"] == "learnedC":
             self.grad_weight = torch.ones((self.args['nb_classes'], 769), dtype=torch.float32).to(self._device)
@@ -55,7 +61,7 @@ class Learner(BaseLearner):
             
         self.buffer = ProtoBuffer(
             max_size=args['nb_classes'],
-            shape=(768,),
+            shape=(768,) if 'base' in args['backbone_type'] else (192,),
             device=self._device
         )
         
@@ -162,7 +168,7 @@ class Learner(BaseLearner):
             optimizer = AdamHD(
                 filter(lambda p: p.requires_grad, self._network.parameters()),
                 lr=self.init_lr, 
-                hypergrad_lr=self.args['hypergrad_lr1'])
+                hypergrad_lr=self.args['hypergrad_lr1'], betas=(0.9, 0.999))
         elif self.args['optimizer'] == "SGDHD":
             optimizer = SGDHD(
                 filter(lambda p: p.requires_grad, self._network.parameters()),
@@ -406,44 +412,28 @@ class Learner(BaseLearner):
                         self._network.backbone.head.bias.grad = self.grad_weight[:,-1].to(torch.float32) * self._network.backbone.head.bias.grad
                     self.old_grad = curr_grad
                 
-                if self.args['gradient_rw'] == "learnedD":
-                    # gradient reweighting
-                    for i, (name, param) in enumerate(self._network.named_parameters()):
-                        curr_grad = param.grad
-                        if curr_grad is not None:
-                            if str(i) in self.grad_weight.keys():
-                                self.m[str(i)] = self.beta1 * self.m[str(i)] + (1 - self.beta1) * curr_grad
-                                self.v[str(i)] = self.beta2 * self.v[str(i)] + (1 - self.beta2) * curr_grad ** 2
-                                m_hat = self.m[str(i)] / (1 - self.beta1 ** self.step)
-                                v_hat = self.v[str(i)] / (1 - self.beta2 ** self.step)
-                                curr_grad = m_hat / (torch.sqrt(v_hat) + 1e-8)
-                                
-                                self.grad_weight[str(i)] = self.grad_weight[str(i)] + self.args['hypergrad_lr3'] * curr_grad * self.old_grad[str(i)]
-                                self.grad_weight[str(i)] = torch.clamp(self.grad_weight[str(i)], 0, self.args['clamp'])
-
-                                param.grad = self.grad_weight[str(i)] * param.grad
-
-                                if "backbone.head" in name:
-                                    wandb.log({f"grad_{name}": self.grad_weight[str(i)].mean().item(), "step": self.step})
-                                else:
-                                     wandb.log({
-                                            f"grad_{name}_0-10": self.grad_weight[str(i)][0:10].mean().item(),
-                                            f"grad_{name}_10-20": self.grad_weight[str(i)][10:20].mean().item(),
-                                            f"grad_{name}_20-30": self.grad_weight[str(i)][20:30].mean().item(),
-                                            f"grad_{name}_30-40": self.grad_weight[str(i)][30:40].mean().item(),
-                                            f"grad_{name}_40-50": self.grad_weight[str(i)][40:50].mean().item(),
-                                            f"grad_{name}_50-60": self.grad_weight[str(i)][50:60].mean().item(),
-                                            f"grad_{name}_60-70": self.grad_weight[str(i)][60:70].mean().item(),
-                                            f"grad_{name}_70-80": self.grad_weight[str(i)][70:80].mean().item(),
-                                            f"grad_{name}_80-90": self.grad_weight[str(i)][80:90].mean().item(),
-                                            f"grad_{name}_90-100": self.grad_weight[str(i)][90:100].mean().item(),
-                                            "step": self.step
-                                        })
-                            else:
-                                self.grad_weight[str(i)] = 1.0
-                                self.m[str(i)] = 0.0
-                                self.v[str(i)] = 0.0
-                        self.old_grad[str(i)] = curr_grad
+                if self.args['gradient_rw'] in {"learned", "learnedD", "rprop_param", "rprop_layer"} and (
+                    self.args['gradient_rw'] in {"rprop_param", "rprop_layer"}
+                    or self.args.get('hypergrad_lr3', 0) > 0
+                ):
+                    reweight_logs = apply_gradient_reweighting(
+                        self._network.named_parameters(),
+                        self.grad_reweight_state,
+                        self.args['gradient_rw'],
+                        step=self.step + 1,
+                        hypergrad_lr=self.args.get('hypergrad_lr3', 0.0),
+                        clamp=self.args.get('clamp', 1000.0),
+                        eta_plus=self.args.get('rprop_eta_plus', 1.2),
+                        eta_minus=self.args.get('rprop_eta_minus', 0.5),
+                        min_weight=self.args.get('grad_weight_min', 1e-3),
+                        filter_fn=lambda name, param: param.requires_grad and (
+                            "prompt" in name
+                            or name.endswith("head.weight")
+                            or name.endswith("head.bias")
+                        ),
+                    )
+                    if reweight_logs:
+                        wandb.log({**reweight_logs, "step": self.step})
                 
                 if self.args['gradient_rw'] == "learnedE":
                     # gradient reweighting

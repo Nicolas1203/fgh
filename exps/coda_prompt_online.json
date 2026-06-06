@@ -1,5 +1,5 @@
 {
-    "prefix": " ",
+    "prefix": "reproduce",
     "dataset": "cub",
     "memory_size": 0,
     "memory_per_class": 0,
@@ -15,7 +15,7 @@
     
     "tuned_epoch": 1,
     "init_lr": 0.005,
-    "batch_size": 100,
+    "batch_size": 10,
     "weight_decay": 0,
     "min_lr": 1e-5,
     "optimizer": "adam",
@@ -33,20 +33,18 @@
     "proto": false,
     "num_heads": 1,
 
-    "recab_coef": 0,
     "retrieve_size": 100,
     
     "random_lr": false,
     "hypergrad_lr1": 0,
-    "hypergrad_lr2": 1,
-
-    "hypergrad_lr1": 0,
     "hypergrad_lr2": 0,
-    "hypergrad_lr3": 1,
-    "clamp": 1000,
-    "hg_ema": 1,
+
     "recab_coef": 1,
+    "hypergrad_lr3": 1,
+
+    "clamp": 1000,
     "blurry": false,
     "gradient_rw": "learnedD",
-    "update_proto": "vanilla"
+    "update_proto": "vanilla",
+    "hg_ema": 1
 }

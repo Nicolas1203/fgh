@@ -1,6 +1,13 @@
+import os
+from pathlib import Path
+
 import numpy as np
 from torchvision import datasets, transforms
 from utils.toolkit import split_images_labels
+
+
+def data_root():
+    return Path(os.environ.get("ONLINE_CL_DATA_ROOT", "./data")).expanduser()
 
 
 class iData(object):
@@ -28,8 +35,8 @@ class iCIFAR10(iData):
     class_order = np.arange(10).tolist()
 
     def download_data(self):
-        train_dataset = datasets.cifar.CIFAR10("./data", train=True, download=True)
-        test_dataset = datasets.cifar.CIFAR10("./data", train=False, download=True)
+        train_dataset = datasets.cifar.CIFAR10(str(data_root()), train=True, download=True)
+        test_dataset = datasets.cifar.CIFAR10(str(data_root()), train=False, download=True)
         self.train_data, self.train_targets = train_dataset.data, np.array(
             train_dataset.targets
         )
@@ -56,8 +63,8 @@ class iCIFAR100(iData):
     class_order = np.arange(100).tolist()
 
     def download_data(self):
-        train_dataset = datasets.cifar.CIFAR100("./data", train=True, download=True)
-        test_dataset = datasets.cifar.CIFAR100("./data", train=False, download=True)
+        train_dataset = datasets.cifar.CIFAR100(str(data_root()), train=True, download=True)
+        test_dataset = datasets.cifar.CIFAR100(str(data_root()), train=False, download=True)
         self.train_data, self.train_targets = train_dataset.data, np.array(
             train_dataset.targets
         )
@@ -138,8 +145,8 @@ class iCIFAR224(iData):
         self.class_order = np.arange(100).tolist()
 
     def download_data(self):
-        train_dataset = datasets.cifar.CIFAR100("./data", train=True, download=True)
-        test_dataset = datasets.cifar.CIFAR100("./data", train=False, download=True)
+        train_dataset = datasets.cifar.CIFAR100(str(data_root()), train=True, download=True)
+        test_dataset = datasets.cifar.CIFAR100(str(data_root()), train=False, download=True)
         self.train_data, self.train_targets = train_dataset.data, np.array(
             train_dataset.targets
         )
@@ -212,7 +219,7 @@ class iImageNetR(iData):
         self.args = args
         self.use_path = True
 
-        if args["model_name"] == "coda_prompt":
+        if "coda_prompt" in args["model_name"]:
             self.train_trsf = build_transform_coda_prompt(True, args)
             self.test_trsf = build_transform_coda_prompt(False, args)
         else:
@@ -226,8 +233,8 @@ class iImageNetR(iData):
 
     def download_data(self):
         # assert 0, "You should specify the folder of your dataset"
-        train_dir = "./data/imagenet-r/train/"
-        test_dir = "./data/imagenet-r/test/"
+        train_dir = data_root() / "imagenet-r" / "train"
+        test_dir = data_root() / "imagenet-r" / "test"
 
         train_dset = datasets.ImageFolder(train_dir)
         test_dset = datasets.ImageFolder(test_dir)
@@ -247,8 +254,8 @@ class iImageNetA(iData):
 
     def download_data(self):
         # assert 0, "You should specify the folder of your dataset"
-        train_dir = "./data/imagenet-a/train/"
-        test_dir = "./data/imagenet-a/test/"
+        train_dir = data_root() / "imagenet-a" / "train"
+        test_dir = data_root() / "imagenet-a" / "test"
 
         train_dset = datasets.ImageFolder(train_dir)
         test_dset = datasets.ImageFolder(test_dir)
@@ -268,15 +275,81 @@ class CUB(iData):
     class_order = np.arange(200).tolist()
 
     def download_data(self):
-        # assert 0, "You should specify the folder of your dataset"
-        train_dir = "./data/cub/train/"
-        test_dir = "./data/cub/test/"
+        official_root = self._resolve_official_root()
+        if official_root is not None:
+            self.train_data, self.train_targets, self.test_data, self.test_targets = (
+                self._load_official_split(official_root)
+            )
+            return
+
+        train_dir = data_root() / "cub" / "train"
+        test_dir = data_root() / "cub" / "test"
 
         train_dset = datasets.ImageFolder(train_dir)
         test_dset = datasets.ImageFolder(test_dir)
 
         self.train_data, self.train_targets = split_images_labels(train_dset.imgs)
         self.test_data, self.test_targets = split_images_labels(test_dset.imgs)
+
+    @staticmethod
+    def _resolve_official_root():
+        root = data_root()
+        candidates = [
+            root / "CUB_200_2011",
+            root / "cub" / "CUB_200_2011",
+        ]
+
+        required = [
+            "images",
+            "images.txt",
+            "image_class_labels.txt",
+            "train_test_split.txt",
+        ]
+        for root in candidates:
+            if all((root / name).exists() for name in required):
+                return root
+        return None
+
+    @staticmethod
+    def _load_official_split(root):
+        image_paths = {}
+        with open(root / "images.txt") as f:
+            for line in f:
+                image_id, rel_path = line.strip().split(" ", 1)
+                image_paths[int(image_id)] = rel_path
+
+        image_labels = {}
+        with open(root / "image_class_labels.txt") as f:
+            for line in f:
+                image_id, class_id = line.strip().split()
+                image_labels[int(image_id)] = int(class_id) - 1
+
+        split_flags = {}
+        with open(root / "train_test_split.txt") as f:
+            for line in f:
+                image_id, is_train = line.strip().split()
+                split_flags[int(image_id)] = int(is_train)
+
+        train_data, train_targets = [], []
+        test_data, test_targets = [], []
+        images_root = root / "images"
+
+        for image_id in sorted(image_paths):
+            image_path = str((images_root / image_paths[image_id]).resolve())
+            target = image_labels[image_id]
+            if split_flags[image_id] == 1:
+                train_data.append(image_path)
+                train_targets.append(target)
+            else:
+                test_data.append(image_path)
+                test_targets.append(target)
+
+        return (
+            np.array(train_data),
+            np.array(train_targets),
+            np.array(test_data),
+            np.array(test_targets),
+        )
 
 
 class objectnet(iData):
@@ -290,8 +363,8 @@ class objectnet(iData):
 
     def download_data(self):
         # assert 0, "You should specify the folder of your dataset"
-        train_dir = "./data/objectnet/train/"
-        test_dir = "./data/objectnet/test/"
+        train_dir = data_root() / "objectnet" / "train"
+        test_dir = data_root() / "objectnet" / "test"
 
         train_dset = datasets.ImageFolder(train_dir)
         test_dset = datasets.ImageFolder(test_dir)
@@ -311,8 +384,8 @@ class omnibenchmark(iData):
 
     def download_data(self):
         # assert 0, "You should specify the folder of your dataset"
-        train_dir = "./data/omnibenchmark/train/"
-        test_dir = "./data/omnibenchmark/test/"
+        train_dir = data_root() / "omnibenchmark" / "train"
+        test_dir = data_root() / "omnibenchmark" / "test"
 
         train_dset = datasets.ImageFolder(train_dir)
         test_dset = datasets.ImageFolder(test_dir)
@@ -333,8 +406,8 @@ class vtab(iData):
 
     def download_data(self):
         # assert 0, "You should specify the folder of your dataset"
-        train_dir = "./data/vtab/train/"
-        test_dir = "./data/vtab/test/"
+        train_dir = data_root() / "vtab" / "train"
+        test_dir = data_root() / "vtab" / "test"
 
         train_dset = datasets.ImageFolder(train_dir)
         test_dset = datasets.ImageFolder(test_dir)

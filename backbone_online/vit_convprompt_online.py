@@ -943,11 +943,16 @@ def _create_vision_transformer(variant, pretrained=False, **kwargs):
         raise RuntimeError('features_only not implemented for Vision Transformer models.')
 
     pretrained_cfg = resolve_pretrained_cfg(variant, pretrained_cfg=kwargs.pop('pretrained_cfg', None))
+    pretrained_cfg_overlay = kwargs.pop('pretrained_cfg_overlay', None) or {}
+    pretrained_url = pretrained_cfg['url'] if isinstance(pretrained_cfg, dict) else getattr(pretrained_cfg, 'url', '')
+    if 'npz' in (pretrained_url or ''):
+        pretrained_cfg_overlay = {**pretrained_cfg_overlay, 'custom_load': True}
     model = build_model_with_cfg(
         VisionTransformer, variant, pretrained,
         pretrained_cfg=pretrained_cfg,
+        pretrained_custom_load=pretrained_cfg_overlay.get('custom_load', False),
+        pretrained_strict=False,
         pretrained_filter_fn=checkpoint_filter_fn,
-        pretrained_custom_load='npz' in pretrained_cfg['url'],
         **kwargs)
     return model
 

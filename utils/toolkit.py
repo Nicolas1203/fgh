@@ -10,7 +10,11 @@ def count_parameters(model, trainable=False):
 
 
 def tensor2numpy(x):
-    return x.cpu().data.numpy() if x.is_cuda else x.data.numpy()
+    # return x.cpu().data.numpy() if x.is_cuda else x.data.numpy()
+    if isinstance(x, torch.Tensor):
+        return x.detach().cpu().numpy()
+    elif isinstance(x, (int, float)):
+        return np.array(x)
 
 
 def target2onehot(targets, n_classes):
@@ -27,9 +31,19 @@ def makedirs(path):
 def accuracy(y_pred, y_true, nb_old, init_cls=10, increment=10):
     assert len(y_pred) == len(y_true), "Data length error."
     all_acc = {}
-    all_acc["total"] = np.around(
-        (y_pred == y_true).sum() * 100 / len(y_true), decimals=2
-    )
+
+    def _safe_accuracy(pred, true, idxes):
+        if len(idxes) == 0:
+            return 0.0
+        return np.around((pred[idxes] == true[idxes]).sum() * 100 / len(idxes), decimals=2)
+
+    if len(y_true) == 0:
+        all_acc["total"] = 0.0
+        all_acc["old"] = 0 if nb_old == 0 else 0.0
+        all_acc["new"] = 0.0
+        return all_acc
+
+    all_acc["total"] = np.around((y_pred == y_true).sum() * 100 / len(y_true), decimals=2)
 
     # Grouped accuracy, for initial classes
     idxes = np.where(
@@ -38,9 +52,7 @@ def accuracy(y_pred, y_true, nb_old, init_cls=10, increment=10):
     label = "{}-{}".format(
         str(0).rjust(2, "0"), str(init_cls - 1).rjust(2, "0")
     )
-    all_acc[label] = np.around(
-        (y_pred[idxes] == y_true[idxes]).sum() * 100 / len(idxes), decimals=2
-    )
+    all_acc[label] = _safe_accuracy(y_pred, y_true, idxes)
     # for incremental classes
     for class_id in range(init_cls, np.max(y_true), increment):
         idxes = np.where(
@@ -49,9 +61,7 @@ def accuracy(y_pred, y_true, nb_old, init_cls=10, increment=10):
         label = "{}-{}".format(
             str(class_id).rjust(2, "0"), str(class_id + increment - 1).rjust(2, "0")
         )
-        all_acc[label] = np.around(
-            (y_pred[idxes] == y_true[idxes]).sum() * 100 / len(idxes), decimals=2
-        )
+        all_acc[label] = _safe_accuracy(y_pred, y_true, idxes)
 
     # Old accuracy
     idxes = np.where(y_true < nb_old)[0]
@@ -66,9 +76,7 @@ def accuracy(y_pred, y_true, nb_old, init_cls=10, increment=10):
 
     # New accuracy
     idxes = np.where(y_true >= nb_old)[0]
-    all_acc["new"] = np.around(
-        (y_pred[idxes] == y_true[idxes]).sum() * 100 / len(idxes), decimals=2
-    )
+    all_acc["new"] = _safe_accuracy(y_pred, y_true, idxes)
 
     return all_acc
 

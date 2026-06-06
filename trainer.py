@@ -12,7 +12,11 @@ torch.multiprocessing.set_sharing_strategy('file_system')
 
 def train(args):
     seed_list = copy.deepcopy(args["seed"])
+    if not isinstance(seed_list, (list, tuple)):
+        seed_list = [seed_list]
     device = copy.deepcopy(args["device"])
+    if not isinstance(device, (list, tuple)):
+        device = [device]
 
     for seed in seed_list:
         args["seed"] = seed

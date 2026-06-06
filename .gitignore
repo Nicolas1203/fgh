@@ -1,7 +1,28 @@
+# Runtime outputs
 data/
 logs/
-.idea/
+wandb/
+wandb*
+nohup*
+*.log
+*.out
+
+# Python
 __pycache__/
 *.py[cod]
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+
+# Local editor and environment files
+.idea/
+.vscode/
+.env
+.venv/
+
+# Large/generated artifacts
 *.ipynb
 *.pdf
+*.pt
+*.pth
+*.ckpt

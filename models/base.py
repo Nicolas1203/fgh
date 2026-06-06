@@ -101,6 +101,13 @@ class BaseLearner(object):
         pass
 
     def _evaluate(self, y_pred, y_true):
+        if len(y_true) == 0:
+            ret = {}
+            ret["grouped"] = {"total": 0.0, "old": 0 if self._known_classes == 0 else 0.0, "new": 0.0}
+            ret["top1"] = 0.0
+            ret["top{}".format(self.topk)] = 0.0
+            return ret
+
         ret = {}
         grouped = accuracy(y_pred.T[0], y_true, self._known_classes, self.args["init_cls"], self.args["increment"])
         ret["grouped"] = grouped
@@ -147,6 +154,8 @@ class BaseLearner(object):
             correct += (predicts.cpu() == targets).sum()
             total += len(targets)
 
+        if total == 0:
+            return 0.0
         return np.around(tensor2numpy(correct) * 100 / total, decimals=2)
 
     def _eval_cnn(self, loader):
@@ -164,6 +173,8 @@ class BaseLearner(object):
             y_pred.append(predicts.cpu().numpy())
             y_true.append(targets.cpu().numpy())
 
+        if len(y_pred) == 0:
+            return np.empty((0, self.topk), dtype=np.int64), np.empty((0,), dtype=np.int64)
         return np.concatenate(y_pred), np.concatenate(y_true)  # [N, topk]
 
     def _eval_nme(self, loader, class_means):
